@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     # SMTP (optional — emails are no-ops if smtp_host is empty)
     smtp_host: str = ""
     smtp_port: int = 587
-    smtp_from: str = "noreply@cutroom.local"
+    smtp_from: str = "noreply@reelzoy.com"
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_tls: bool = True
@@ -104,6 +104,43 @@ class Settings(BaseSettings):
     # Proxy preview
     proxy_height: int = 720
     proxy_enabled: bool = True
+
+    # ── Creative editing engine ───────────────────────────────────────────────
+    ffmpeg_bin: str = "ffmpeg"
+    ffprobe_bin: str = "ffprobe"
+    # Analysis: frames sampled per second for motion/quality (capped per video)
+    analysis_sample_fps: float = 2.0
+    analysis_max_frames: int = 1500
+    # Whisper word-level timestamps (needed for word-synced captions / safe cuts)
+    whisper_word_timestamps: bool = True
+    # Render engine
+    render_fps: int = 30
+    render_preset: str = "veryfast"
+    render_timeout_s: int = 3600
+    # Render automatically after planning when the user picked Auto Edit
+    auto_render_default: bool = False
+    # Default creative template when the user doesn't choose one ("auto" = pick from footage)
+    default_template_id: str = "auto"
+
+    # Music & sound effects
+    # Curated local library: a directory with library.json (see docs/music-library.md)
+    music_library_dir: str = "/app/media-library/music"
+    sfx_library_dir: str = "/app/media-library/sfx"
+    # Jamendo API (https://developer.jamendo.com) — client id enables catalogue search
+    jamendo_client_id: str = ""
+    # Only use tracks whose licence allows commercial use (Jamendo: CC BY / CC BY-SA)
+    music_require_commercial: bool = True
+    # Freesound API (https://freesound.org/docs/api/) — token enables SFX search
+    freesound_api_key: str = ""
+    provider_timeout_s: float = 15.0
+
+    # Thumbnails
+    thumbnail_fonts_dir: str = "/usr/share/fonts"
+    thumbnail_concepts: int = 6  # 5-8 recommended
+
+    # Usage limits (0 = unlimited) — enforced on upload/render/AI revise
+    usage_monthly_uploads: int = 0
+    usage_monthly_render_minutes: int = 0
 
     class Config:
         env_file = ".env"

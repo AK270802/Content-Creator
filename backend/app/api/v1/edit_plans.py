@@ -13,7 +13,7 @@ from app.dependencies import get_current_user_id
 from app.models.video import Video, Scene, Segment
 from app.models.edit_plan import EditPlan, EditPlanSegment, EditPlanStatus
 from app.models.render_job import RenderJob, RenderStatus
-from app.schemas.edit_plan import EditPlanSchema, EditPlanSegmentSchema, EditPlanPatchRequest, EditPlanSegmentCreate, ReviseRequest
+from app.schemas.edit_plan import EditPlanSchema, EditPlanSegmentSchema, EditPlanPatchRequest, EditPlanSegmentCreate, ReviseRequest, DecisionsRequest
 from app.schemas.render_job import RenderJobResponse, ExportOptions
 from app.services.storage import storage_service
 from app.services import analytics
@@ -119,6 +119,8 @@ def _plan_to_schema(
             fade_in=seg.fade_in,
             fade_out=seg.fade_out,
             effect=seg.effect,
+            confidence=seg.confidence,
+            category=seg.category,
             start=start,
             end=end,
             thumbnail_url=thumbnail_url,
@@ -132,9 +134,22 @@ def _plan_to_schema(
         parent_version_id=plan.parent_version_id,
         parent_plan_id=plan.parent_version_id,
         revision_instruction=plan.revision_instruction,
+        template_id=plan.template_id,
+        creative=plan.creative,
+        ai_decisions=plan.ai_decisions or {},
         created_at=plan.created_at,
         updated_at=plan.updated_at,
         segments=seg_schemas,
+    )
+
+
+def _job_out(job: RenderJob, output_url: str | None = None) -> RenderJobResponse:
+    return RenderJobResponse(
+        id=job.id, edit_plan_id=job.edit_plan_id, video_id=job.video_id,
+        status=job.status, output_url=output_url, error_message=job.error_message,
+        preset_id=job.preset_id, aspect_ratio=job.aspect_ratio, burn_captions=job.burn_captions,
+        stage=job.stage, progress=job.progress, cancel_requested=bool(job.cancel_requested),
+        report=job.report, started_at=job.started_at, completed_at=job.completed_at, created_at=job.created_at,
     )
 
 
@@ -320,11 +335,13 @@ async def approve_edit_plan(
     user_id: str = Depends(get_current_user_id),
 ):
     plan = await _get_plan_for_user(plan_id, user_id, db)
-    if plan.status != EditPlanStatus.DRAFT:
+    if plan.status not in (EditPlanStatus.DRAFT, EditPlanStatus.FAILED, EditPlanStatus.COMPLETE):
         raise HTTPException(
             status_code=409,
-            detail=f"Plan is already '{plan.status}' — only DRAFT plans can be approved",
+            detail=f"Plan is '{plan.status}' — wait for the current render to finish or cancel it",
         )
+    from app.services.usage import enforce_render_quota
+    await enforce_render_quota(db, user_id)
 
     opts = options
     # Validate preset exists
@@ -365,6 +382,8 @@ async def approve_edit_plan(
     db.add(job)
     await db.flush()
 
+    # Commit before queueing so the worker can see the job row
+    await db.commit()
     from app.tasks.render_pipeline import render_video
     render_video.delay(str(job.id))
 
@@ -376,16 +395,24 @@ async def approve_edit_plan(
         "preset_id": opts.preset_id,
     })
     logger.info(f"Edit plan {plan_id} approved; render job {job.id} queued preset={opts.preset_id}")
-    return RenderJobResponse(
-        id=job.id, edit_plan_id=job.edit_plan_id, video_id=job.video_id,
-        status=job.status, output_url=None, error_message=None,
-        preset_id=job.preset_id, aspect_ratio=job.aspect_ratio,
-        burn_captions=job.burn_captions,
-        started_at=job.started_at, completed_at=job.completed_at, created_at=job.created_at,
-    )
+    await db.refresh(job)
+    return _job_out(job)
+
+
 
 
 # ── revise ─────────────────────────────────────────────────────────────────────
+
+def _revise_creative_sync(video_id: uuid.UUID, plan_id: uuid.UUID, instruction: str) -> tuple[uuid.UUID, dict]:
+    from app.db.sync_session import sync_session
+    from app.services.creative import orchestrator as orch
+
+    with sync_session() as s:
+        video = s.get(Video, video_id)
+        parent = s.get(EditPlan, plan_id)
+        row, _plan, report = orch.revise_plan(s, video, parent, instruction)
+        return row.id, report
+
 
 @router.post(
     "/videos/{video_id}/edit-plans/{plan_id}/revise",
@@ -401,85 +428,166 @@ async def revise_edit_plan(
     db: AsyncSession = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
+    """
+    Targeted revision. Creative plans are revised by the creative planner
+    (LLM when configured, rule-based otherwise) so untouched decisions keep
+    their ids and settings; legacy plans use the original scene-level reviser.
+    """
     await _get_video_for_user(video_id, user_id, db)
     await _check_revision_cap(user_id, str(video_id))
     current_plan = await _get_plan_for_user(plan_id, user_id, db)
+
+    if current_plan.creative:
+        from fastapi.concurrency import run_in_threadpool
+        from app.services.creative.validator import PlanInvalid
+        await db.commit()  # release locks; the threadpool uses its own session
+        try:
+            new_id, report = await run_in_threadpool(_revise_creative_sync, video_id, plan_id, body.instruction)
+        except PlanInvalid as exc:
+            raise HTTPException(status_code=422, detail=f"Revision produced no valid edit: {exc}")
+        new_plan = await db.get(EditPlan, new_id)
+        await db.refresh(new_plan)
+        analytics.capture(user_id, "edit_plan_revised", {
+            "plan_id": str(new_id), "parent_plan_id": str(plan_id), "plan_version": new_plan.version,
+            "planner": report.get("planner"), "changes": len(report.get("changes", [])),
+        })
+        scene_map = await _load_scene_map(video_id, db)
+        return _plan_to_schema(new_plan, await _load_segments(new_id, db), scene_map)
+
     current_segs = await _load_segments(plan_id, db)
-
-    scenes_result = await db.execute(
+    scenes = list((await db.execute(
         select(Scene).where(Scene.video_id == video_id).order_by(Scene.scene_number)
-    )
-    scenes = list(scenes_result.scalars().all())
-
+    )).scalars().all())
     from app.models.timeline import TimelineEvent
-    te_result = await db.execute(
+    timeline_events = list((await db.execute(
         select(TimelineEvent).where(TimelineEvent.video_id == video_id).order_by(TimelineEvent.start_ts)
-    )
-    timeline_events = list(te_result.scalars().all())
-
-    transcript_result = await db.execute(
+    )).scalars().all())
+    transcript = list((await db.execute(
         select(Segment).where(Segment.video_id == video_id).order_by(Segment.start_time).limit(100)
-    )
-    transcript = list(transcript_result.scalars().all())
+    )).scalars().all())
 
     from app.services.revision import revision_service
     from app.services.planning import PlanningError
 
     try:
         new_plan_data = revision_service.revise(
-            video_id=str(video_id),
-            current_plan_segments=current_segs,
-            scenes=scenes,
-            timeline_events=timeline_events,
-            transcript_segments=transcript,
-            instruction=body.instruction,
-            current_version=current_plan.version,
+            video_id=str(video_id), current_plan_segments=current_segs, scenes=scenes,
+            timeline_events=timeline_events, transcript_segments=transcript,
+            instruction=body.instruction, current_version=current_plan.version,
         )
     except PlanningError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
-    max_ver_result = await db.execute(
+    max_ver = (await db.execute(
         select(EditPlan.version).where(EditPlan.video_id == video_id).order_by(EditPlan.version.desc())
-    )
-    max_ver = max_ver_result.scalars().first() or 0
-
+    )).scalars().first() or 0
     new_plan = EditPlan(
-        video_id=video_id,
-        status=EditPlanStatus.DRAFT,
-        llm_generated=True,
-        version=max_ver + 1,
-        parent_version_id=current_plan.id,
-        revision_instruction=body.instruction,
+        video_id=video_id, status=EditPlanStatus.DRAFT, llm_generated=True, version=max_ver + 1,
+        parent_version_id=current_plan.id, revision_instruction=body.instruction,
     )
     db.add(new_plan)
     await db.flush()
-
     for seg in new_plan_data.segments:
-        ps = EditPlanSegment(
-            edit_plan_id=new_plan.id,
-            scene_id=seg.scene_id,
-            action=seg.action,
-            reason=seg.reason,
-            caption=seg.caption,
-            order=seg.order,
-        )
-        db.add(ps)
+        db.add(EditPlanSegment(edit_plan_id=new_plan.id, scene_id=seg.scene_id, action=seg.action,
+                               reason=seg.reason, caption=seg.caption, order=seg.order))
     await db.flush()
-
     analytics.capture(user_id, "edit_plan_revised", {
-        "plan_id": str(new_plan.id),
-        "parent_plan_id": str(current_plan.id),
-        "plan_version": new_plan.version,
-        "instruction_length": len(body.instruction),
+        "plan_id": str(new_plan.id), "parent_plan_id": str(current_plan.id),
+        "plan_version": new_plan.version, "instruction_length": len(body.instruction),
     })
     logger.info(f"Revised plan v{new_plan.version} created for video {video_id}")
-
     scene_map = {s.id: s for s in scenes}
-    new_segs = await _load_segments(new_plan.id, db)
-    return _plan_to_schema(new_plan, new_segs, scene_map)
+    return _plan_to_schema(new_plan, await _load_segments(new_plan.id, db), scene_map)
 
 
-# ── render job poll ────────────────────────────────────────────────────────────
+# ── review decisions (persisted, feed style memory) ────────────────────────────
+
+@router.put("/edit-plans/{plan_id}/decisions", response_model=EditPlanSchema)
+@limiter.limit(settings.rate_limit_default)
+async def put_decisions(
+    request: Request,
+    plan_id: uuid.UUID,
+    body: DecisionsRequest,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """
+    Save accept/reject verdicts for AI edits. Each change of verdict also
+    updates the user's style memory by (action, category), which the planner
+    reads on the next plan or revision.
+    """
+    from app.models.collab import UserPreference
+    from app.services.creative.preferences import record
+
+    plan = await _get_plan_for_user(plan_id, user_id, db)
+    segs = {s.id: s for s in await _load_segments(plan.id, db)}
+    current = dict(plan.ai_decisions or {})
+    pref = await db.get(UserPreference, user_id)
+    memory = dict(pref.style_memory or {}) if pref else {}
+    for seg_id, verdict in body.decisions.items():
+        seg = segs.get(seg_id)
+        if seg is None:
+            raise HTTPException(status_code=404, detail=f"Segment {seg_id} not found in this plan")
+        if verdict not in (None, "accepted", "rejected"):
+            raise HTTPException(status_code=422, detail="Verdict must be accepted, rejected or null")
+        key = str(seg_id)
+        if verdict and current.get(key) != verdict:
+            memory = record(memory, seg.action.value, seg.category, verdict)
+        if verdict:
+            current[key] = verdict
+        else:
+            current.pop(key, None)
+    plan.ai_decisions = current
+    if pref:
+        pref.style_memory = memory
+    else:
+        db.add(UserPreference(user_id=user_id, data={}, style_memory=memory))
+    await db.flush()
+    scene_map = await _load_scene_map(plan.video_id, db)
+    return _plan_to_schema(plan, list(segs.values()), scene_map)
+
+
+# ── chapters + description ─────────────────────────────────────────────────────
+
+@router.get("/edit-plans/{plan_id}/chapters")
+@limiter.limit(settings.rate_limit_default)
+async def get_chapters(
+    request: Request,
+    plan_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """
+    YouTube chapters on the EDITED timeline (not source times) plus a
+    description draft. Chapters follow YouTube rules: first at 0:00, at
+    least three, each at least 10 seconds; otherwise `valid` is false.
+    """
+    from app.services.chapters import build_chapters
+
+    plan = await _get_plan_for_user(plan_id, user_id, db)
+    video = await db.get(Video, plan.video_id)
+    transcript = [
+        {"start": s.start_time, "end": s.end_time, "text": s.text}
+        for s in (await db.execute(
+            select(Segment).where(Segment.video_id == plan.video_id).order_by(Segment.start_time)
+        )).scalars().all()
+    ]
+    segs = await _load_segments(plan.id, db)
+    scene_map = await _load_scene_map(plan.video_id, db)
+    return build_chapters(plan, segs, scene_map, transcript, title=video.title or video.original_filename)
+
+
+# ── render jobs ────────────────────────────────────────────────────────────────
+
+async def _job_for_user(job_id: uuid.UUID, user_id: str, db: AsyncSession) -> RenderJob:
+    job = (await db.execute(
+        select(RenderJob).join(Video, RenderJob.video_id == Video.id)
+        .where(RenderJob.id == job_id, Video.user_id == user_id)
+    )).scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    return job
+
 
 @router.get("/render-jobs/{job_id}", response_model=RenderJobResponse)
 @limiter.limit(settings.rate_limit_default)
@@ -489,35 +597,66 @@ async def get_render_job(
     db: AsyncSession = Depends(get_db),
     user_id: str = Depends(get_current_user_id),
 ):
-    result = await db.execute(
-        select(RenderJob)
-        .join(Video, RenderJob.video_id == Video.id)
-        .where(RenderJob.id == job_id, Video.user_id == user_id)
-    )
-    job = result.scalar_one_or_none()
-    if not job:
-        raise HTTPException(status_code=404, detail="Render job not found")
-
+    job = await _job_for_user(job_id, user_id, db)
     output_url = None
     if job.status == RenderStatus.COMPLETE and job.output_key:
         output_url = storage_service.presign_url(job.output_key)
         analytics.capture(user_id, "render_completed", {"render_job_id": str(job_id)})
-        analytics.capture(user_id, "export_downloaded", {
-            "render_job_id": str(job_id), "output_key": job.output_key,
-        })
     elif job.status == RenderStatus.FAILED:
-        analytics.capture(user_id, "render_failed", {
-            "render_job_id": str(job_id), "error": job.error_message or "",
-        })
+        analytics.capture(user_id, "render_failed", {"render_job_id": str(job_id), "error": job.error_message or ""})
+    return _job_out(job, output_url)
 
-    return RenderJobResponse(
-        id=job.id, edit_plan_id=job.edit_plan_id, video_id=job.video_id,
-        status=job.status, output_url=output_url, error_message=job.error_message,
-        preset_id=getattr(job, "preset_id", None),
-        aspect_ratio=getattr(job, "aspect_ratio", None),
-        burn_captions=getattr(job, "burn_captions", True),
-        started_at=job.started_at, completed_at=job.completed_at, created_at=job.created_at,
+
+@router.post("/render-jobs/{job_id}/cancel", response_model=RenderJobResponse)
+@limiter.limit(settings.rate_limit_default)
+async def cancel_render_job(
+    request: Request,
+    job_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Cooperative cancel: the worker stops between steps; a queued job never starts."""
+    job = await _job_for_user(job_id, user_id, db)
+    if job.status in (RenderStatus.COMPLETE, RenderStatus.FAILED, RenderStatus.CANCELLED):
+        raise HTTPException(status_code=409, detail=f"Job already {job.status.value}")
+    job.cancel_requested = True
+    if job.status == RenderStatus.PENDING:
+        from datetime import datetime, timezone
+        job.status = RenderStatus.CANCELLED
+        job.completed_at = datetime.now(timezone.utc)
+        plan = await db.get(EditPlan, job.edit_plan_id)
+        if plan:
+            plan.status = EditPlanStatus.DRAFT
+    await db.flush()
+    analytics.capture(user_id, "render_cancelled", {"render_job_id": str(job_id)})
+    return _job_out(job)
+
+
+@router.post("/render-jobs/{job_id}/retry", response_model=RenderJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@limiter.limit(settings.rate_limit_agent)
+async def retry_render_job(
+    request: Request,
+    job_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Re-run a failed or cancelled render with the same options as a new job."""
+    old = await _job_for_user(job_id, user_id, db)
+    if old.status not in (RenderStatus.FAILED, RenderStatus.CANCELLED):
+        raise HTTPException(status_code=409, detail="Only failed or cancelled jobs can be retried")
+    plan = await db.get(EditPlan, old.edit_plan_id)
+    plan.status = EditPlanStatus.APPROVED
+    job = RenderJob(
+        edit_plan_id=old.edit_plan_id, video_id=old.video_id, status=RenderStatus.PENDING,
+        preset_id=old.preset_id, aspect_ratio=old.aspect_ratio, burn_captions=old.burn_captions,
+        brand_kit_id=old.brand_kit_id, options={**(old.options or {}), "retry_of": str(old.id)},
     )
+    db.add(job)
+    await db.commit()
+    from app.tasks.render_pipeline import render_video
+    render_video.delay(str(job.id))
+    await db.refresh(job)
+    return _job_out(job)
 
 
 @router.get("/videos/{video_id}/render-jobs", response_model=list[RenderJobResponse])
@@ -530,23 +669,10 @@ async def list_render_jobs(
 ):
     """List render jobs for a video (newest first)."""
     await _get_video_for_user(video_id, user_id, db)
-    result = await db.execute(
-        select(RenderJob)
-        .where(RenderJob.video_id == video_id)
-        .order_by(RenderJob.created_at.desc())
-        .limit(20)
-    )
-    jobs = result.scalars().all()
-    out: list[RenderJobResponse] = []
-    for job in jobs:
-        output_url = None
-        if job.status == RenderStatus.COMPLETE and job.output_key:
-            output_url = storage_service.presign_url(job.output_key)
-        out.append(RenderJobResponse(
-            id=job.id, edit_plan_id=job.edit_plan_id, video_id=job.video_id,
-            status=job.status, output_url=output_url, error_message=job.error_message,
-            preset_id=job.preset_id, aspect_ratio=job.aspect_ratio,
-            burn_captions=job.burn_captions,
-            started_at=job.started_at, completed_at=job.completed_at, created_at=job.created_at,
-        ))
-    return out
+    jobs = (await db.execute(
+        select(RenderJob).where(RenderJob.video_id == video_id).order_by(RenderJob.created_at.desc()).limit(20)
+    )).scalars().all()
+    return [
+        _job_out(j, storage_service.presign_url(j.output_key) if j.status == RenderStatus.COMPLETE and j.output_key else None)
+        for j in jobs
+    ]

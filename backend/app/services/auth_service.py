@@ -13,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.services import email_templates
 from app.models.user import (
     EmailVerificationToken,
     Invitation,
@@ -126,15 +127,27 @@ def decode_access_token(token: str) -> dict | None:
 # Email (SMTP via aiosmtplib)
 # ---------------------------------------------------------------------------
 
-async def _send_email(to: str, subject: str, body: str) -> None:
+def _frontend_url() -> str:
+    return str(getattr(settings, "frontend_url", "http://localhost:8081")).rstrip("/")
+
+
+async def _send_template(to: str, content: "email_templates.EmailContent") -> None:
+    await _send_email(to, content.subject, content.html, content.text)
+
+
+async def _send_email(to: str, subject: str, body: str, text: str | None = None) -> None:
     if not getattr(settings, "smtp_host", None):
-        logger.warning(f"SMTP disabled — email to {to} not sent. Subject: {subject}. Body: {body}")
+        logger.warning(f"SMTP disabled — email to {to} not sent. Subject: {subject}. Body: {text or body}")
         return
     try:
         import aiosmtplib
+        from email.mime.multipart import MIMEMultipart
         from email.mime.text import MIMEText
 
-        msg = MIMEText(body, "html")
+        msg = MIMEMultipart("alternative")
+        if text:
+            msg.attach(MIMEText(text, "plain", "utf-8"))
+        msg.attach(MIMEText(body, "html", "utf-8"))
         msg["Subject"] = subject
         msg["From"] = settings.smtp_from
         msg["To"] = to
@@ -233,12 +246,8 @@ async def register_user(
     await db.commit()
     await db.refresh(user)
 
-    verify_url = f"{getattr(settings, 'frontend_url', 'http://localhost:8081')}/verify-email?token={raw_token}"
-    await _send_email(
-        user.email,
-        "Verify your Cutroom account",
-        f"<p>Click <a href='{verify_url}'>here</a> to verify your email. Link expires in 24 hours.</p>",
-    )
+    verify_url = f"{_frontend_url()}/verify-email?token={raw_token}"
+    await _send_template(user.email, email_templates.verify_email(verify_url, _frontend_url()))
 
     return user
 
@@ -264,6 +273,9 @@ async def verify_email(db: AsyncSession, token: str) -> bool:
         update(User).where(User.id == row.user_id).values(email_verified=True)
     )
     await db.commit()
+    user = await db.get(User, row.user_id)
+    if user is not None:
+        await _send_template(user.email, email_templates.welcome(_frontend_url()))
     return True
 
 
@@ -284,12 +296,8 @@ async def resend_verification(db: AsyncSession, email: str, ip: str | None = Non
     ))
     await db.commit()
 
-    verify_url = f"{getattr(settings, 'frontend_url', 'http://localhost:8081')}/verify-email?token={raw_token}"
-    await _send_email(
-        user.email,
-        "Verify your Cutroom account",
-        f"<p>Click <a href='{verify_url}'>here</a> to verify your email.</p>",
-    )
+    verify_url = f"{_frontend_url()}/verify-email?token={raw_token}"
+    await _send_template(user.email, email_templates.verify_email(verify_url, _frontend_url()))
 
 
 # ---------------------------------------------------------------------------
@@ -532,12 +540,8 @@ async def request_password_reset(db: AsyncSession, email: str) -> None:
     ))
     await db.commit()
 
-    reset_url = f"{getattr(settings, 'frontend_url', 'http://localhost:8081')}/reset-password?token={raw_token}"
-    await _send_email(
-        user.email,
-        "Reset your Cutroom password",
-        f"<p>Click <a href='{reset_url}'>here</a> to reset your password. Link expires in 1 hour.</p>",
-    )
+    reset_url = f"{_frontend_url()}/reset-password?token={raw_token}"
+    await _send_template(user.email, email_templates.password_reset(reset_url, _frontend_url()))
 
 
 async def reset_password(db: AsyncSession, token: str, new_password: str) -> None:
@@ -569,6 +573,9 @@ async def reset_password(db: AsyncSession, token: str, new_password: str) -> Non
 
     await log_security_event(db, "password_reset", row.user_id)
     await db.commit()
+    user = await db.get(User, row.user_id)
+    if user is not None:
+        await _send_template(user.email, email_templates.password_changed(_frontend_url()))
 
 
 async def change_password(
@@ -593,6 +600,7 @@ async def change_password(
 
     await log_security_event(db, "password_changed", user.id)
     await db.commit()
+    await _send_template(user.email, email_templates.password_changed(_frontend_url()))
 
 
 # ---------------------------------------------------------------------------
@@ -603,7 +611,7 @@ def totp_enroll_generate(user: User) -> tuple[str, str]:
     """Returns (secret_b32, otpauth_uri). Secret not yet saved — await confirmation."""
     secret_b32 = pyotp.random_base32()
     uri = pyotp.totp.TOTP(secret_b32).provisioning_uri(
-        name=user.email, issuer_name="Cutroom"
+        name=user.email, issuer_name="REELZOY"
     )
     return secret_b32, uri
 
@@ -753,12 +761,8 @@ async def invite_user(
     ))
     await db.commit()
 
-    invite_url = f"{getattr(settings, 'frontend_url', 'http://localhost:8081')}/register?invite={raw_token}"
-    await _send_email(
-        email,
-        "You've been invited to Cutroom",
-        f"<p>Click <a href='{invite_url}'>here</a> to create your account. Invite expires in 7 days.</p>",
-    )
+    invite_url = f"{_frontend_url()}/register?invite={raw_token}"
+    await _send_template(email, email_templates.invitation(invite_url, _frontend_url()))
     return raw_token
 
 

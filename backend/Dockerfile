@@ -1,6 +1,6 @@
 FROM python:3.11-slim AS base
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libmagic1 libgomp1 curl && apt-get clean && apt-get autoremove -y
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libmagic1 libgomp1 curl fonts-dejavu-core fonts-liberation2 libsndfile1 && apt-get clean && apt-get autoremove -y
 
 WORKDIR /app
 

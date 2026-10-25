@@ -52,6 +52,13 @@ class ThumbnailOut(BaseModel):
     variant: str
     timestamp: float | None = None
     label: str | None = None
+    style: str | None = None
+    headline: str | None = None
+    format: str | None = None
+    width: int | None = None
+    height: int | None = None
+    selected: bool = False
+    meta: dict | None = None
 
 
 class RegenerateThumbnailsRequest(BaseModel):
@@ -83,9 +90,12 @@ async def list_thumbnails(
             url = storage_service.presign_url(row.storage_key)
         except Exception:
             continue
+        m = row.meta or {}
         out.append(ThumbnailOut(
             id=row.id, video_id=row.video_id, url=url,
             variant=row.variant, timestamp=row.timestamp, label=row.label,
+            style=m.get("style"), headline=m.get("headline"), format=m.get("format"),
+            width=m.get("width"), height=m.get("height"), selected=bool(m.get("selected")), meta=m or None,
         ))
     return out
 

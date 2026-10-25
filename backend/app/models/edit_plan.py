@@ -1,8 +1,8 @@
-﻿import uuid
+import uuid
 import enum
 from datetime import datetime
 from sqlalchemy import String, Text, Integer, Enum as SAEnum, ForeignKey, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.video import Base
@@ -40,6 +40,14 @@ class EditPlan(Base):
         UUID(as_uuid=True), ForeignKey("edit_plans.id", ondelete="SET NULL"), nullable=True
     )
     revision_instruction: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Editing template this plan was built with
+    template_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Versioned creative plan (direction, hook, timeline, music, beat sync,
+    # sound design, typography, grade, transitions, ending, thumbnail concepts).
+    # See app/services/creative/plan_schema.py. Null for legacy plans.
+    creative: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Reviewer accept/reject per segment id: {"<segment id>": "accepted"|"rejected"}
+    ai_decisions: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         server_default=text("now()"), nullable=False
     )
@@ -83,5 +91,8 @@ class EditPlanSegment(Base):
     fade_in: Mapped[float | None] = mapped_column(nullable=True)
     fade_out: Mapped[float | None] = mapped_column(nullable=True)
     effect: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Model confidence 0-1 and edit category (silence, filler, repetition, hook, ...)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
+    category: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     edit_plan: Mapped["EditPlan"] = relationship("EditPlan", back_populates="segments")

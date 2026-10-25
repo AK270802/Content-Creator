@@ -1,4 +1,4 @@
-﻿import uuid
+import uuid
 import enum
 from datetime import datetime
 from sqlalchemy import String, Text, ForeignKey, Enum as SAEnum, text, DateTime, Boolean
@@ -13,6 +13,7 @@ class RenderStatus(str, enum.Enum):
     PROCESSING = "processing"
     COMPLETE = "complete"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class RenderJob(Base):
@@ -39,6 +40,12 @@ class RenderJob(Base):
     burn_captions: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     brand_kit_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     options: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Progress reporting + cooperative cancellation
+    stage: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    progress: Mapped[int | None] = mapped_column(nullable=True)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    # Output validation report, music attribution, render stats
+    report: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

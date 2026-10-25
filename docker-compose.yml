@@ -31,7 +31,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-editor}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-editor} -d ${POSTGRES_DB:-video_editor}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -162,6 +162,9 @@ services:
     command: celery -A app.worker worker --loglevel=info --concurrency=2
     env_file:
       - .env
+    volumes:
+      # Curated music / SFX library with licence manifests (see docs/creative-engine.md)
+      - ./media-library:/app/media-library:ro
     environment:
       FRONTEND_URL: ${FRONTEND_URL:-https://reelzoy.com}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://reelzoy.com,https://www.reelzoy.com,http://reelzoy.com:3000,https://api.reelzoy.com}
@@ -195,6 +198,8 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     env_file:
       - .env
+    volumes:
+      - ./media-library:/app/media-library:ro
     environment:
       FRONTEND_URL: ${FRONTEND_URL:-https://reelzoy.com}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://reelzoy.com,https://www.reelzoy.com,http://reelzoy.com:3000,https://api.reelzoy.com}

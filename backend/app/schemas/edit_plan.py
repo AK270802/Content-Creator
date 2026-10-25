@@ -20,6 +20,8 @@ class EditPlanSegmentSchema(BaseModel):
     fade_in: float | None = None
     fade_out: float | None = None
     effect: str | None = None
+    confidence: float | None = None
+    category: str | None = None
     # Computed absolute timestamps (populated by _plan_to_schema using scene join)
     start: float = 0.0
     end: float = 0.0
@@ -37,6 +39,11 @@ class EditPlanSchema(BaseModel):
     parent_version_id: uuid.UUID | None = None
     parent_plan_id: uuid.UUID | None = None  # frontend alias for parent_version_id
     revision_instruction: str | None = None
+    template_id: str | None = None
+    # Versioned creative plan (direction, hook, timeline, music, beat sync,
+    # sound design, typography, grade, ending, thumbnail concepts, validation)
+    creative: dict | None = None
+    ai_decisions: dict[str, str] = {}
     created_at: datetime
     updated_at: datetime
     segments: list[EditPlanSegmentSchema] = []
@@ -84,6 +91,11 @@ class EditPlanPatchRequest(BaseModel):
 
 class ReviseRequest(BaseModel):
     instruction: str = Field(..., min_length=1, max_length=2000)
+
+
+class DecisionsRequest(BaseModel):
+    """Reviewer verdicts keyed by segment id; null clears a verdict."""
+    decisions: dict[uuid.UUID, str | None] = Field(default_factory=dict)
 
 
 # ── Internal schema used by planning/revision service ──────────────────────────

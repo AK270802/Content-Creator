@@ -1,4 +1,4 @@
-﻿"""Render job + approve request schemas with export presets."""
+"""Render job + approve request schemas with export presets."""
 
 import uuid
 from datetime import datetime
@@ -25,6 +25,10 @@ class RenderJobResponse(BaseModel):
     preset_id: str | None = None
     aspect_ratio: str | None = None
     burn_captions: bool | None = True
+    stage: str | None = None
+    progress: int | None = None
+    cancel_requested: bool = False
+    report: dict | None = None
     started_at: datetime | None = None
     completed_at: datetime | None = None
     created_at: datetime

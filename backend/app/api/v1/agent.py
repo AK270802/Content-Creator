@@ -1,5 +1,5 @@
 ﻿import uuid
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from loguru import logger
@@ -21,7 +21,7 @@ router = APIRouter(prefix="/agent", tags=["agent"])
 @router.post("/edit", response_model=AgentEditResponse)
 @limiter.limit(settings.rate_limit_agent)
 async def agent_edit(
-    request,
+    request: Request,
     body: AgentEditRequest,
     db: AsyncSession = Depends(get_db),
     user_id: str = Depends(get_current_user_id),

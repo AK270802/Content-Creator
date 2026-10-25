@@ -106,7 +106,7 @@ def test_render_task_exists():
 def test_render_job_status_transitions():
     from app.models.render_job import RenderStatus
     statuses = list(RenderStatus)
-    assert len(statuses) == 4
+    assert len(statuses) == 5
 
 
 def test_config_has_render_fields():
