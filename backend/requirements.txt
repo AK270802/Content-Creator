@@ -16,6 +16,8 @@ cryptography==44.0.0
 
 # --- Task queue ---
 celery==5.4.0
+# Pin: unpinned, pip picks kombu 5.7 which needs redis-py>=6.1 (we pin 5.2.1)
+kombu==5.4.2
 redis==5.2.1
 flower==2.0.1
 
@@ -35,16 +37,18 @@ minio==7.2.12
 
 # --- Video / audio processing ---
 ffmpeg-python==0.2.0
-scenedetect[opencv]==0.6.5.2
+# opencv comes from opencv-python-headless below ([opencv] extra would add a 2nd, full OpenCV)
+scenedetect==0.6.5.2
 faster-whisper==1.1.0
 edge-tts==6.1.19
 openai==1.58.1
 
-# --- Vision-language model serving / inference ---
-vllm==0.6.5
+# --- Model inference (CPU) ---
+# vLLM is NOT installed here: it runs as its own GPU server and the app talks to
+# it over HTTP (VLLM_BASE_URL). Installing it pulled ~1.8 GB (vllm, triton, ray,
+# xformers) that the API/worker never import.
 transformers==4.47.1
 torch==2.5.1
-accelerate==1.2.1
 
 # --- Agent orchestration ---
 langgraph==0.2.60

@@ -32,13 +32,15 @@ class TranscriptionService:
         result = []
         for seg in segments:
             item = {
-                "start": round(seg.start, 3),
-                "end": round(seg.end, 3),
+                # float(): faster-whisper may yield numpy.float64, which psycopg2
+                # renders as "np.float64(...)" in SQL and JSON can't serialise.
+                "start": round(float(seg.start), 3),
+                "end": round(float(seg.end), 3),
                 "text": seg.text.strip(),
             }
             if words_on and getattr(seg, "words", None):
                 item["words"] = [
-                    {"start": round(w.start, 3), "end": round(w.end, 3), "text": w.word.strip()}
+                    {"start": round(float(w.start), 3), "end": round(float(w.end), 3), "text": w.word.strip()}
                     for w in seg.words if w.word.strip()
                 ]
             result.append(item)

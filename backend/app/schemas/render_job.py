@@ -12,6 +12,7 @@ class ExportOptions(BaseModel):
     burn_captions: bool = True
     brand_kit_id: uuid.UUID | None = None
     prefer_faces: bool = True
+    thumbnail_intro: bool = Field(default=True, description="Show the selected thumbnail as the first 0.7s")
     resolution: str | None = Field(default=None, description="Optional 720p|1080p|1440p|4k override")
 
 

@@ -333,6 +333,11 @@ def gather_candidates(session, brief: dict, user_id: str | None) -> list[TrackCa
         logger.warning(f"Music cache update failed (continuing): {exc}")
         session.rollback()
     cands = local + jam
+    # self-hosted free library (see library_import.py): audio in our own storage
+    lib_rows = session.query(MusicTrack).filter(
+        MusicTrack.provider == "library", MusicTrack.owner_user_id.is_(None), MusicTrack.kind == "music"
+    ).all()
+    cands += [candidate_from_row(r) for r in lib_rows]
     if user_id:
         rows = session.query(MusicTrack).filter(
             MusicTrack.provider == "user", MusicTrack.owner_user_id == user_id, MusicTrack.kind == "music"

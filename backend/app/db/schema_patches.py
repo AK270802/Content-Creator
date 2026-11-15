@@ -25,6 +25,12 @@ PATCHES_013: list[str] = [
     "ALTER TABLE edit_plans ADD COLUMN IF NOT EXISTS ai_decisions JSONB",
     "ALTER TABLE edit_plan_segments ADD COLUMN IF NOT EXISTS confidence DOUBLE PRECISION",
     "ALTER TABLE edit_plan_segments ADD COLUMN IF NOT EXISTS category VARCHAR(32)",
+    # subscription plan: free (watermarked exports) | pro | business | enterprise
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS plan VARCHAR(16) NOT NULL DEFAULT 'free'",
+    # editor: mute a clip's original audio (track/clip mute)
+    "ALTER TABLE edit_plan_segments ADD COLUMN IF NOT EXISTS muted BOOLEAN",
+    # editor: clip volume for the original audio (1.0 = unchanged, 0-2)
+    "ALTER TABLE edit_plan_segments ADD COLUMN IF NOT EXISTS volume DOUBLE PRECISION",
     # render jobs
     "ALTER TABLE render_jobs ADD COLUMN IF NOT EXISTS stage VARCHAR(64)",
     "ALTER TABLE render_jobs ADD COLUMN IF NOT EXISTS progress INTEGER",

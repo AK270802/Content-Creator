@@ -226,8 +226,10 @@ def process_video(self, video_id: str) -> dict:
             if creative:
                 _note(session, video, f"Music: {creative.music.choice.status} — {creative.music.choice.reason[:160]}")
 
-            _stage(session, video, "thumbnails")
-            if creative:
+            want_thumbs = orch.options_for(video).get("generate_thumbnails", True) is not False
+            _stage(session, video, "thumbnails",
+                   note=None if want_thumbs else "Skipped — thumbnails turned off at upload")
+            if creative and want_thumbs:
                 try:
                     orch.design_thumbnails(session, video, creative, video_path, tmpdir)
                 except Exception as exc:

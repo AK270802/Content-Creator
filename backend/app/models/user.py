@@ -28,6 +28,8 @@ class User(Base):
     full_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(512), nullable=True)
     role: Mapped[UserRole] = mapped_column(SAEnum(UserRole, name="userrole"), default=UserRole.USER, nullable=False)
+    # Subscription plan: "free" exports carry a watermark; pro/business/enterprise don't.
+    plan: Mapped[str] = mapped_column(String(16), default="free", server_default="free", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(nullable=True)

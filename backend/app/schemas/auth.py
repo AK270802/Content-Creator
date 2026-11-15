@@ -49,6 +49,7 @@ class UserResponse(BaseModel):
     email: str
     full_name: str | None
     role: UserRole
+    plan: str = "free"
     email_verified: bool
     totp_enabled: bool
     mfa_required: bool

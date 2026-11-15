@@ -1,3 +1,5 @@
+from pydantic import BaseModel
+from typing import Literal
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -61,6 +63,28 @@ async def update_role(
     from sqlalchemy import update as sa_update
     target_id = uuid.UUID(user_id)
     await db.execute(sa_update(User).where(User.id == target_id).values(role=req.role))
+    await db.commit()
+    user = await db.get(User, target_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return UserResponse.model_validate(user)
+
+
+class UpdateUserPlanRequest(BaseModel):
+    plan: Literal["free", "pro", "business", "enterprise"]
+
+
+@router.patch("/{user_id}/plan", response_model=UserResponse)
+async def update_plan(
+    user_id: str,
+    req: UpdateUserPlanRequest,
+    _: dict = Depends(require_role(*_ADMIN_ROLES)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Set a user's subscription plan (free exports are watermarked)."""
+    from sqlalchemy import update as sa_update
+    target_id = uuid.UUID(user_id)
+    await db.execute(sa_update(User).where(User.id == target_id).values(plan=req.plan))
     await db.commit()
     user = await db.get(User, target_id)
     if not user:

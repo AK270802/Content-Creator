@@ -317,11 +317,72 @@ def _emphasis(text: str, n: int = 3) -> list[str]:
     return out
 
 
-def headline_from(text: str, title: str, max_words: int, upper: bool) -> str:
-    words = _emphasis(text, n=max_words) if text else []
+# Platform filler that says nothing about the video (mostly hashtags).
+_FILLER = set("""fyp fy fypage foryou foryoupage fypviral viral trending trend edit edits edited reels reel
+shorts short tiktok youtube yt explore explorepage xyzbca capcut subscribe like follow share comment 4k hd
+video videos clip clips amv""".split())
+
+
+def clean_title(title: str) -> tuple[str, list[str]]:
+    """Title without hashtags / emoji, plus the meaningful hashtags as topics."""
+    title = title or ""
+    tags = [t for t in re.findall(r"#(\w+)", title) if t.lower() not in _FILLER and not t.lower().startswith("fyp")]
+    text = re.sub(r"#\w+", " ", title)
+    text = re.sub(r"[^\w\s$%'’!?.,-]", " ", text)
+    text = " ".join(w for w in text.split() if w.lower().strip(".,!?") not in _FILLER)
+    return text, tags
+
+
+def _best_phrase(text: str, max_words: int) -> str | None:
+    """
+    Best contiguous 2..max_words phrase, in its original order — a readable
+    headline ("40 SECONDS OF YOUR TIME") instead of top-scored words glued
+    together out of order ("SOMEONE RUNWAY BEAT").
+    """
+    words = re.findall(r"[A-Za-z0-9$%'’]+", text or "")
     if len(words) < 2:
-        words = [w for w in re.findall(r"[A-Za-z0-9']+", title or "") if w.lower() not in _STOP][:max_words]
-    head = " ".join(words[:max_words]) or (title or "Watch")[:24]
+        return None
+
+    def wscore(w: str) -> float:
+        lw = w.lower().strip("'’")
+        if lw in _FILLER:
+            return -3.0
+        if lw in _STOP or len(lw) < 3:
+            return 0.0
+        sc = min(len(lw), 10) / 10
+        if re.search(r"\d", w) or "$" in w or "%" in w:
+            sc += 1.5
+        if hook_text_score(lw) > 0:
+            sc += 1.0
+        return sc
+
+    best, best_s = None, 0.0
+    for size in range(2, max(2, max_words) + 1):
+        for i in range(0, len(words) - size + 1):
+            win = words[i:i + size]
+            # a headline shouldn't start or end on a filler/stop word
+            if win[0].lower() in _STOP | _FILLER or win[-1].lower() in _STOP | _FILLER:
+                continue
+            content = [wscore(w) for w in win]
+            if min(content) < 0:
+                continue
+            sc = sum(content) / (size ** 0.55) + (0.15 if i == 0 else 0.0)
+            if sc > best_s:
+                best, best_s = win, sc
+    return " ".join(best) if best else None
+
+
+def headline_from(text: str, title: str, max_words: int, upper: bool) -> str:
+    max_words = max(2, min(max_words, 4))  # thumbnails read in ~1s: 2-4 big words
+    clean, topics = clean_title(title)
+    head = _best_phrase(text, max_words) if text else None
+    if not head:
+        head = _best_phrase(clean, max_words)
+    if not head and topics:
+        # "#demonslayer" → "DEMONSLAYER"; split camelCase tags ("#DemonSlayer")
+        head = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", topics[0])
+    if not head:
+        head = (clean or "Watch this").split(".")[0][:24]
     return head.upper() if upper else head.title()
 
 
@@ -780,6 +841,8 @@ def deterministic_plan(ctx: PlanContext) -> CreativePlan:
         for c in cues:
             if any(seg["start"] <= c.time <= seg["end"] for seg in ctx.transcript):
                 c.gain_db -= 6
+    if ctx.options.get("zoom_sfx"):
+        cues = _zoom_sfx_pass(items, cues, ctx.transcript)
     cues.sort(key=lambda c: c.time)
 
     # music brief
@@ -926,6 +989,31 @@ def _montage_fx(items: list[TimelineItem], t: Template, shots: dict, fps: float)
             it.transition_in, it.transition_duration = soft[(nb // 2) % len(soft)], t.transitions.duration
         elif it.role in ("payoff", "ending") and "zoomin" in allowed:
             it.transition_in, it.transition_duration = "zoomin", 0.2
+
+
+def _zoom_sfx_pass(items: list[TimelineItem], cues: list[SoundCue], transcript: list[dict]) -> list[SoundCue]:
+    """
+    Shorts retention pass (user option `zoom_sfx`): alternate zoom-in / zoom-out
+    on every shot and land a whoosh (zoom in) or pop (zoom out) on each cut.
+    Existing motion from the template is kept; effects under dialogue are ducked.
+    """
+    taken = {round(c.time, 1) for c in cues}
+    for i, it in enumerate(items):
+        if it.motion in ("none", "push_in", "pull_out"):
+            zoom_in = i % 2 == 0
+            it.motion, it.motion_scale = ("punch_in", 1.12) if zoom_in else ("punch_out", 1.12)
+        if i == 0:
+            continue
+        t = round(max(0.0, it.timeline_start - 0.08), 3)
+        if round(t, 1) in taken:
+            continue
+        kind = "whoosh" if it.motion == "punch_in" else "pop"
+        gain = -12.0
+        if any(seg["start"] <= t <= seg["end"] for seg in transcript):
+            gain -= 6
+        cues.append(SoundCue(time=t, kind=kind, gain_db=gain, reason=f"Zoom {'in' if kind == 'whoosh' else 'out'} accent on {it.id}"))
+        taken.add(round(t, 1))
+    return cues
 
 
 def _montage_sfx(items: list[TimelineItem], t: Template, shots: dict, events: list[TextEvent]) -> list[SoundCue]:
@@ -1129,15 +1217,20 @@ def _llm_prompt(ctx: PlanContext, t: Template, draft: CreativePlan, error: str |
     return "\n\n".join(parts)
 
 
-def _call_planning_llm(prompt: str, max_tokens: int = 6000) -> str:
+def _call_planning_llm(prompt: str, max_tokens: int = 6000, json_mode: bool = False) -> str:
     from app.services.llm_provider import make_client, planning_endpoint
 
     ep = planning_endpoint()
     client = make_client(ep)
-    resp = client.chat.completions.create(
-        model=ep.model, messages=[{"role": "user", "content": prompt}],
-        max_tokens=max_tokens, temperature=max(0.2, settings.planning_temperature),
-    )
+    kwargs = dict(model=ep.model, messages=[{"role": "user", "content": prompt}],
+                  max_tokens=max_tokens, temperature=max(0.2, settings.planning_temperature))
+    if json_mode:
+        try:  # strict JSON where the provider supports it (OpenAI-compatible APIs incl. Gemini)
+            resp = client.chat.completions.create(response_format={"type": "json_object"}, **kwargs)
+            return resp.choices[0].message.content or ""
+        except Exception as exc:
+            logger.info(f"JSON mode unavailable ({exc}); retrying without it")
+    resp = client.chat.completions.create(**kwargs)
     return resp.choices[0].message.content or ""
 
 
@@ -1371,10 +1464,13 @@ def revise_creative_plan(plan: CreativePlan, instruction: str, ctx: PlanContext)
                 f"Template: {json.dumps(t.to_dict())}",
                 f"Footage analysis: {json.dumps(_compact_analysis(ctx))}",
                 f"Current plan: {json.dumps(current)}",
-                f"Reply with ONLY the full revised JSON (same shape as the current plan) plus a field "
-                f"\"changes\": [\"short description of each change\"].",
+                "Reply with ONLY a JSON object containing the top-level fields you CHANGE (e.g. just \"timeline\", "
+                "or just \"typography\" with its full \"events\" list) — omit every field you leave as it is; "
+                "unchanged fields are kept automatically. Include \"changes\": [\"short description of each change\"]. "
+                "If the request asks for on-screen text (captions, titles, callouts, labels), add typography events "
+                "(kind: title_card | section_label | lower_third | callout | cta; start/duration in timeline seconds).",
             ])
-            data = coerce_llm_json(_call_planning_llm(prompt))
+            data = coerce_llm_json(_call_planning_llm(prompt, max_tokens=12000, json_mode=True))
             changes = [str(c) for c in data.pop("changes", [])][:20]
             merged = merge_llm(plan, data)
             merged["music"]["choice"] = plan.music.choice.model_dump() if not data.get("music") else {**plan.music.choice.model_dump(), "status": "pending"}
@@ -1387,7 +1483,7 @@ def revise_creative_plan(plan: CreativePlan, instruction: str, ctx: PlanContext)
             logger.warning(f"LLM revision failed, using rule-based revision: {exc}")
     new_plan, changes = revise_deterministic(plan, instruction, ctx)
     new_plan, rep = validate_and_repair(new_plan, ctx.analysis, t, ctx.transcript)
-    rep["changes"] = changes or ["No automatic change matched this request — it needs the AI planner, which isn't configured."]
+    rep["changes"] = changes or ["Nothing was changed: no automatic rule matches this request and the AI revision didn't succeed. Try rephrasing it."]
     rep["planner"] = "rules"
     new_plan.user_instructions = instruction
     return new_plan, rep

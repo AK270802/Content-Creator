@@ -20,6 +20,8 @@ class EditPlanSegmentSchema(BaseModel):
     fade_in: float | None = None
     fade_out: float | None = None
     effect: str | None = None
+    muted: bool | None = None
+    volume: float | None = Field(default=None, ge=0, le=2)
     confidence: float | None = None
     category: str | None = None
     # Computed absolute timestamps (populated by _plan_to_schema using scene join)
@@ -65,6 +67,8 @@ class EditPlanSegmentUpdate(BaseModel):
     fade_in: float | None = None
     fade_out: float | None = None
     effect: str | None = None
+    muted: bool | None = None
+    volume: float | None = Field(default=None, ge=0, le=2)
 
 
 class EditPlanSegmentCreate(BaseModel):
@@ -81,6 +85,8 @@ class EditPlanSegmentCreate(BaseModel):
     fade_in: float | None = None
     fade_out: float | None = None
     effect: str | None = None
+    muted: bool | None = None
+    volume: float | None = Field(default=None, ge=0, le=2)
 
 
 class EditPlanPatchRequest(BaseModel):

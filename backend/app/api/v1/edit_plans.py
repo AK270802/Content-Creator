@@ -119,6 +119,8 @@ def _plan_to_schema(
             fade_in=seg.fade_in,
             fade_out=seg.fade_out,
             effect=seg.effect,
+            muted=seg.muted,
+            volume=seg.volume,
             confidence=seg.confidence,
             category=seg.category,
             start=start,
@@ -285,6 +287,10 @@ async def patch_edit_plan(
                 seg.fade_out = update.fade_out
             if update.effect is not None:
                 seg.effect = update.effect
+            if update.muted is not None:
+                seg.muted = update.muted
+            if update.volume is not None:
+                seg.volume = update.volume
 
     # Create new segments (e.g. from splits)
     for new_seg in body.create:
@@ -303,6 +309,8 @@ async def patch_edit_plan(
             fade_in=new_seg.fade_in,
             fade_out=new_seg.fade_out,
             effect=new_seg.effect,
+            muted=new_seg.muted,
+            volume=new_seg.volume,
         )
         db.add(ps)
 
@@ -377,7 +385,8 @@ async def approve_edit_plan(
         aspect_ratio=aspect,
         burn_captions=opts.burn_captions,
         brand_kit_id=opts.brand_kit_id,
-        options={"prefer_faces": opts.prefer_faces, "resolution": opts.resolution},
+        options={"prefer_faces": opts.prefer_faces, "resolution": opts.resolution,
+                 "thumbnail_intro": opts.thumbnail_intro},
     )
     db.add(job)
     await db.flush()
@@ -501,6 +510,182 @@ async def revise_edit_plan(
 
 
 # ── review decisions (persisted, feed style memory) ────────────────────────────
+
+def _detect_letterbox_fractions(key: str) -> dict | None:
+    """Download `key`, find baked-in black bars, return them as 0-1 fractions."""
+    import os
+    import tempfile
+    from app.services.creative.letterbox import detect_letterbox
+    from app.services.creative.media_probe import probe
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "v.mp4")
+        storage_service.download_to_file(key, path)
+        m = probe(path)
+        rect = detect_letterbox(path, m.display_width, m.display_height, m.duration)
+        if not rect:
+            return None
+        w, h, x, y = rect
+        W, H = m.display_width, m.display_height
+        return {"x": round(x / W, 4), "y": round(y / H, 4), "w": round(w / W, 4), "h": round(h / H, 4)}
+
+
+@router.get("/edit-plans/{plan_id}/preview-assets")
+@limiter.limit(settings.rate_limit_default)
+async def plan_preview_assets(
+    request: Request,
+    plan_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """
+    What the editor preview needs to match the render:
+      letterbox — baked-in black bars as 0-1 fractions (cropped at render), or null
+      music     — a playable URL for the music bed + its start offset, or null
+    """
+    from fastapi.concurrency import run_in_threadpool
+    from app.models.collab import MusicTrack
+
+    plan = await _get_plan_for_user(plan_id, user_id, db)
+    video = await db.get(Video, plan.video_id)
+
+    letterbox = None
+    opts = (video.edit_options or {}) if video else {}
+    if video and opts.get("crop_bars", True) is not False:
+        analysis = dict(video.analysis or {})
+        if "letterbox" in analysis:
+            letterbox = analysis["letterbox"]
+        else:
+            key = video.proxy_key or video.s3_key
+            try:
+                letterbox = await run_in_threadpool(_detect_letterbox_fractions, key) if key else None
+            except Exception as exc:
+                logger.warning(f"Letterbox detection failed for {video.id}: {exc}")
+                letterbox = None
+            analysis["letterbox"] = letterbox  # cache (None = no bars)
+            video.analysis = analysis
+            await db.commit()
+
+    music = None
+    choice = ((plan.creative or {}).get("music") or {}).get("choice") or {}
+    if choice.get("track_id"):
+        try:
+            track = await db.get(MusicTrack, uuid.UUID(str(choice["track_id"])))
+        except ValueError:
+            track = None
+        if track is not None:
+            url = storage_service.presign_url(track.storage_key) if track.storage_key else track.audio_url
+            if url:
+                music = {
+                    "url": url, "title": track.title, "offset": float(choice.get("start_offset") or 0.0),
+                    "muted": choice.get("status") == "disabled",
+                }
+    return {"letterbox": letterbox, "music": music}
+
+
+_TEXT_EVENT_KINDS = {"title_card", "section_label", "lower_third", "callout", "cta"}
+
+
+@router.put("/edit-plans/{plan_id}/text-events", response_model=EditPlanSchema)
+@limiter.limit(settings.rate_limit_default)
+async def put_text_events(
+    request: Request,
+    plan_id: uuid.UUID,
+    body: dict = Body(..., examples=[{"events": [{"kind": "title_card", "start": 0, "duration": 1.5, "text": "AWAKEN"}]}]),
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Replace the plan's on-screen titles/callouts (creative.typography.events) from the editor."""
+    plan = await _get_plan_for_user(plan_id, user_id, db)
+    if plan.status != EditPlanStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="Only draft plans can be edited")
+    events = []
+    for ev in (body.get("events") or [])[:200]:
+        try:
+            kind = str(ev.get("kind") or "callout")
+            text = str(ev.get("text") or "").strip()[:120]
+            start, duration = max(0.0, float(ev["start"])), max(0.2, float(ev["duration"]))
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Each event needs start, duration and text")
+        if not text:
+            continue
+        events.append({**{k: v for k, v in ev.items() if k in ("subtext",)},
+                       "kind": kind if kind in _TEXT_EVENT_KINDS else "callout",
+                       "start": round(start, 3), "duration": round(duration, 3), "text": text})
+    creative = dict(plan.creative or {})
+    typo = dict(creative.get("typography") or {})
+    typo["events"] = sorted(events, key=lambda e: e["start"])
+    creative["typography"] = typo
+    plan.creative = creative
+    await db.flush()
+    scene_map = await _load_scene_map(plan.video_id, db)
+    segs = await _load_segments(plan.id, db)
+    return _plan_to_schema(plan, segs, scene_map)
+
+
+@router.put("/edit-plans/{plan_id}/music", response_model=EditPlanSchema)
+@limiter.limit(settings.rate_limit_default)
+async def put_plan_music(
+    request: Request,
+    plan_id: uuid.UUID,
+    body: dict = Body(..., examples=[{"track_id": "uuid"}, {"track_id": None}, {"enabled": False}]),
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """
+    Set the edit's music bed from the editor ("+ audio"): a library track or one
+    the user uploaded. `track_id: null` turns music off. Only tracks licensed
+    for commercial use (or the user's own uploads) are accepted. The renderer
+    already mixes plan.creative.music.choice, so nothing else changes.
+    """
+    from app.models.collab import MusicTrack
+
+    plan = await _get_plan_for_user(plan_id, user_id, db)
+    if plan.status != EditPlanStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="Only draft plans can change music")
+    creative = dict(plan.creative or {})
+    music = dict(creative.get("music") or {})
+    tid = body.get("track_id")
+    if "enabled" in body and "track_id" not in body:
+        # Music-track mute in the editor: switch the bed off/on but remember the track.
+        choice = dict(music.get("choice") or {})
+        if body["enabled"]:
+            if not choice.get("track_id") and choice.get("status") != "generated" and not choice.get("muted_status"):
+                raise HTTPException(status_code=409, detail="No music chosen yet — add a track first")
+            choice["status"] = choice.pop("muted_status", None) or ("selected" if choice.get("track_id") else "generated")
+            choice["reason"] = "Music unmuted in the editor."
+        elif choice.get("status") not in ("disabled",):
+            choice["muted_status"], choice["status"] = choice.get("status"), "disabled"
+            choice["reason"] = "Music muted in the editor."
+    elif tid is None:
+        choice = {**(music.get("choice") or {}), "status": "disabled", "track_id": None,
+                  "reason": "Music removed in the editor."}
+    else:
+        try:
+            track = await db.get(MusicTrack, uuid.UUID(str(tid)))
+        except ValueError:
+            raise HTTPException(status_code=422, detail="track_id must be a UUID")
+        if track is None or (track.owner_user_id and track.owner_user_id != user_id):
+            raise HTTPException(status_code=404, detail="Track not found")
+        own_upload = track.provider == "user" and track.owner_user_id == user_id
+        if not track.commercial_use and not own_upload:
+            raise HTTPException(status_code=422, detail="This track's licence doesn't allow commercial use")
+        choice = {
+            **(music.get("choice") or {}),
+            "status": "selected", "track_id": str(track.id), "provider": track.provider,
+            "title": track.title, "artist": track.artist, "license_name": track.license_name,
+            "license_url": track.license_url, "attribution": track.attribution,
+            "commercial_use": track.commercial_use, "bpm": track.bpm, "start_offset": 0.0,
+            "reason": "Picked in the editor.",
+        }
+    music["choice"] = choice
+    creative["music"] = music
+    plan.creative = creative  # reassign so SQLAlchemy sees the JSONB change
+    await db.flush()
+    scene_map = await _load_scene_map(plan.video_id, db)
+    segs = await _load_segments(plan.id, db)
+    return _plan_to_schema(plan, segs, scene_map)
+
 
 @router.put("/edit-plans/{plan_id}/decisions", response_model=EditPlanSchema)
 @limiter.limit(settings.rate_limit_default)

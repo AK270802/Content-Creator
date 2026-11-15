@@ -150,7 +150,38 @@ def extract_frame(src: str, t: float, max_w: int = 1920) -> Image.Image:
     )
     if res.returncode != 0 or not res.stdout:
         raise RuntimeError(f"frame extract at {t:.2f}s failed: {res.stderr[-200:]!r}")
-    return Image.open(io.BytesIO(res.stdout)).convert("RGB")
+    return crop_borders(Image.open(io.BytesIO(res.stdout)).convert("RGB"))
+
+
+def crop_borders(img: Image.Image, dark: float = 22.0, flat: float = 9.0) -> Image.Image:
+    """
+    Trim baked-in letterbox / pillarbox bars (e.g. a 16:9 clip inside a 9:16
+    TikTok). Without this the bars are treated as picture: they end up as
+    black slabs in the layout and fool subject detection into "cutting out"
+    the whole inner video as a rectangle.
+    """
+    g = np.asarray(img.convert("L"), dtype=np.float32)
+    H, W = g.shape
+    row_bar = (g.mean(1) < dark) & (g.std(1) < flat)
+    col_bar = (g.mean(0) < dark) & (g.std(0) < flat)
+
+    def run(mask: np.ndarray) -> int:
+        n = 0
+        for v in mask:
+            if not v:
+                break
+            n += 1
+        return n
+
+    top, bottom = run(row_bar), run(row_bar[::-1])
+    left, right = run(col_bar), run(col_bar[::-1])
+    # ignore 1-2px edge noise; never crop to a sliver
+    top, bottom = (top if top > H * 0.02 else 0), (bottom if bottom > H * 0.02 else 0)
+    left, right = (left if left > W * 0.02 else 0), (right if right > W * 0.02 else 0)
+    x0, y0, x1, y1 = left, top, W - right, H - bottom
+    if (x1 - x0) < W * 0.3 or (y1 - y0) < H * 0.2 or (x0, y0, x1, y1) == (0, 0, W, H):
+        return img
+    return img.crop((x0 + 2 if x0 else 0, y0 + 2 if y0 else 0, x1 - 2 if right else x1, y1 - 2 if bottom else y1))
 
 
 def frame_metrics(img: Image.Image) -> tuple[float, float]:
@@ -313,6 +344,11 @@ def _mask_ok(fg: np.ndarray, face: Box | None) -> bool:
     # subject must be reasonably compact and fill a fair share of its box
     aspect = (bw * fg.shape[1]) / max(1.0, bh * fg.shape[0])
     if not (0.25 <= aspect <= 3.2) or area / (bw * bh) < 0.3 or bh < 0.2:
+        return False
+    # a "subject" that fills ~all of its bounding box is a rectangle (an inset
+    # video, a screen, a panel), not a person/object — a cut-out of it looks
+    # like a pasted sticker, so fall back to full-bleed layouts instead
+    if area / (bw * bh) > 0.82:
         return False
     if face:
         x0, y0, x1, y1 = face

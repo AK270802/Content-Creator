@@ -40,6 +40,7 @@ class TimelineItem(BaseModel):
     confidence: float = 0.75
     category: str = "keep"          # hook | keep | highlight | broll | payoff | ...
     keep_original_audio: bool = True
+    audio_gain: float | None = None  # editor clip volume on the original audio (1.0 = unchanged)
     # Manual per-clip colour from the editor (1.0 = neutral), applied after the grade
     brightness: float | None = None
     contrast: float | None = None
@@ -181,6 +182,8 @@ class OutputSpec(BaseModel):
     target_duration: float = 60.0
     min_duration: float = 5.0
     max_duration: float = 600.0
+    # "fill" crops the picture to fill the frame; "fit"/None keeps it whole (blurred fill when shapes differ)
+    fit: str | None = None
 
 
 class CreativePlan(BaseModel):

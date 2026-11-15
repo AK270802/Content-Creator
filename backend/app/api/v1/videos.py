@@ -138,6 +138,7 @@ GOALS = {"tutorial", "ad", "podcast", "vlog", "short"}
 OPTION_KEYS = {
     "template_id", "target_duration", "aspect_ratio", "platform", "music_preference", "captions",
     "intensity", "keep_original_audio", "thumbnail_style", "instructions", "auto_render", "cta_text",
+    "project_type", "zoom_sfx", "generate_thumbnails", "crop_bars", "frame_fit",
 }
 
 
@@ -147,6 +148,10 @@ def _check_goal(goal: str | None) -> str | None:
     if goal not in GOALS:
         raise HTTPException(status_code=422, detail=f"goal must be one of {sorted(GOALS)}")
     return goal
+
+
+# short: vertical edit, long: horizontal edit, long_to_short: 16:9 source reframed to 9:16.
+PROJECT_TYPES = {"short": "9:16", "long": "16:9", "long_to_short": "9:16"}
 
 
 def _parse_options(raw: str | dict | None, template_id: str | None = None) -> dict:
@@ -169,6 +174,20 @@ def _parse_options(raw: str | dict | None, template_id: str | None = None) -> di
         raise HTTPException(status_code=422, detail=f"Unknown template: {tid}")
     if opts.get("aspect_ratio") and opts["aspect_ratio"] not in ASPECT_SIZES:
         raise HTTPException(status_code=422, detail=f"aspect_ratio must be one of {sorted(ASPECT_SIZES)}")
+    if opts.get("project_type") is not None:
+        pt = opts["project_type"]
+        if pt not in PROJECT_TYPES:
+            raise HTTPException(status_code=422, detail=f"project_type must be one of {sorted(PROJECT_TYPES)}")
+        # The project type owns the frame; templates only supply the editing style.
+        opts["aspect_ratio"] = PROJECT_TYPES[pt]
+    if opts.get("zoom_sfx") is not None:
+        opts["zoom_sfx"] = bool(opts["zoom_sfx"])
+    if opts.get("frame_fit") is not None and opts["frame_fit"] not in ("fit", "fill"):
+        raise HTTPException(status_code=422, detail="frame_fit must be 'fit' or 'fill'")
+    if opts.get("crop_bars") is not None:
+        opts["crop_bars"] = bool(opts["crop_bars"])
+    if opts.get("generate_thumbnails") is not None:
+        opts["generate_thumbnails"] = bool(opts["generate_thumbnails"])
     if opts.get("target_duration") is not None:
         d = float(opts["target_duration"])
         if not 5 <= d <= 3600:

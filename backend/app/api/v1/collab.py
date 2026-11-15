@@ -192,8 +192,17 @@ async def reset_style_memory(db: AsyncSession = Depends(get_db), user_id: str = 
 
 @router.get("/me/usage")
 async def get_usage(db: AsyncSession = Depends(get_db), user_id: str = Depends(get_current_user_id)):
+    from app.models.user import User
+    from app.services.creative.watermark import needs_watermark
     from app.services.usage import usage_for
-    return await usage_for(db, user_id)
+    out = dict(await usage_for(db, user_id))
+    try:
+        u = await db.get(User, uuid.UUID(str(user_id)))
+    except (ValueError, TypeError):
+        u = None
+    plan = getattr(u, "plan", None) or "free"
+    out.update({"plan": plan, "watermark": needs_watermark(plan)})
+    return out
 
 
 @router.get("/me/notifications")

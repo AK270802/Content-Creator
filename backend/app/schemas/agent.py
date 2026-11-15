@@ -1,4 +1,4 @@
-﻿import uuid
+import uuid
 from pydantic import BaseModel, Field
 
 
@@ -20,6 +20,10 @@ class EditPlan(BaseModel):
     operations: list[CutOperation]
     summary: str
     estimated_duration_seconds: float | None = None
+    # "cut": operations remove time ranges; "revise": the request changes the
+    # edit's style/content (B-roll, beats, pace, music…) → run a plan revision;
+    # "error": the AI was unavailable — nothing was changed.
+    mode: str = "cut"
 
 
 class AgentEditResponse(BaseModel):

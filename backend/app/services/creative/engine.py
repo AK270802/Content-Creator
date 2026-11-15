@@ -174,7 +174,7 @@ def render_plan(inp: RenderInputs) -> dict:
             grade_strength=plan.visual.grade_strength, focus_x=focus,
             adjust=(it.brightness or 1.0, it.contrast or 1.0, it.saturation or 1.0)
             if any(v is not None for v in (it.brightness, it.contrast, it.saturation)) else None,
-            fx=fxs[i], framing=framing,
+            fx=fxs[i], framing=framing, audio_gain=it.audio_gain, fill=plan.output.fit == "fill",
         )
         _run(args, f"clip {it.id}")
         try:

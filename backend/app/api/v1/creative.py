@@ -110,6 +110,7 @@ async def music_styles(user_id: str = Depends(get_current_user_id)):
         "styles": [{"id": s["id"], "label": s["label"]} for s in MUSIC_STYLES],
         "providers": {
             "local_library": os.path.exists(os.path.join(settings.music_library_dir, "library.json")),
+            "self_hosted": True,
             "jamendo": bool(settings.jamendo_client_id),
             "freesound": bool(settings.freesound_api_key),
             "generated_fallback": True,

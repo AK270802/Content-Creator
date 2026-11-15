@@ -23,6 +23,7 @@ DEFAULT_OPTIONS = {
     "template_id": None, "target_duration": None, "aspect_ratio": None, "platform": None,
     "music_preference": "auto", "captions": True, "intensity": None, "keep_original_audio": True,
     "thumbnail_style": None, "instructions": None, "auto_render": None, "cta_text": None,
+    "project_type": None, "zoom_sfx": False, "generate_thumbnails": True, "crop_bars": True, "frame_fit": None,
 }
 
 
@@ -144,6 +145,10 @@ def sync_with_segments(plan: CreativePlan, segs, scenes: dict) -> CreativePlan:
         it.source_start, it.source_end = float(start), float(end)
         it.text_overlay = seg.text_overlay or (seg.caption or None)
         it.brightness, it.contrast, it.saturation = seg.brightness, seg.contrast, seg.saturation
+        if getattr(seg, "muted", None) is not None:
+            it.keep_original_audio = not seg.muted
+        if getattr(seg, "volume", None) is not None:
+            it.audio_gain = float(seg.volume)
         it.segment_id = str(seg.id)
         items.append(it)
     out = plan.model_copy(deep=True)
@@ -381,6 +386,23 @@ def render_creative_job(session, job, plan_row, video, tmpdir: str,
     storage_service.download_to_file(video.s3_key, src)
     media = probe(src)
 
+    # Fit / Fill chosen in the editor preview
+    if options_for(video).get("frame_fit") in ("fit", "fill"):
+        plan.output.fit = options_for(video)["frame_fit"]
+
+    # Baked-in black bars: render from a cropped copy so the picture fills the frame.
+    if options_for(video).get("crop_bars", True) is not False and media.has_video:
+        from app.services.creative.letterbox import crop_source, detect_letterbox
+        rect = detect_letterbox(src, media.display_width, media.display_height, media.duration)
+        if rect:
+            progress("preparing", 5)
+            try:
+                src = crop_source(src, os.path.join(tmpdir, "source_cropped.mp4"), rect)
+                media = probe(src)
+                report["letterbox"] = {"crop": list(rect), "note": "Black bars in the upload were cropped"}
+            except Exception as exc:
+                logger.warning(f"Letterbox crop failed ({exc}); rendering the original frame")
+
     music_path, offset, credits, beat_times = None, 0.0, [], []
     if plan.music.choice.status not in ("disabled", "unavailable"):
         progress("music", 7)
@@ -424,6 +446,48 @@ def render_creative_job(session, job, plan_row, video, tmpdir: str,
         out_path=out_path, music_path=music_path, music_offset=offset, sfx=resolved, logo_path=logo_path,
         video_bitrate=bitrate, progress=progress, cancelled=cancelled, beat_times=beat_times,
     ))
+    # The thumbnail the user selected: intro frame + MP4 cover art.
+    from app.models.brand_kit import GeneratedThumbnail
+    picked = next((r for r in session.query(GeneratedThumbnail).filter(GeneratedThumbnail.video_id == video.id).all()
+                   if (r.meta or {}).get("selected")), None)
+    from app.services.creative import thumbnail_intro as ti
+    from app.services.creative.watermark import add_watermark, needs_watermark
+    thumb_path = None
+    if picked is not None:
+        progress("finishing", 95)
+        thumb_path = os.path.join(tmpdir, "selected_thumb" + (os.path.splitext(picked.storage_key)[1] or ".jpg"))
+        storage_service.download_to_file(picked.storage_key, thumb_path)
+        report["thumbnail"] = {"id": str(picked.id)}
+        if opts.get("thumbnail_intro", True) is not False:
+            try:
+                os.replace(ti.add_thumbnail_intro(out_path, thumb_path, os.path.join(tmpdir, "with_intro.mp4")), out_path)
+                report["thumbnail"]["intro_seconds"] = 0.7
+            except Exception as exc:
+                logger.warning(f"Thumbnail intro skipped: {exc}")
+
+    # Free plan: REELZOY watermark, bottom-right, on the whole video
+    from app.models.user import User
+    try:
+        owner = session.get(User, uuid.UUID(str(video.user_id)))
+    except (ValueError, TypeError):
+        owner = None
+    plan_name = getattr(owner, "plan", None) or "free"
+    if needs_watermark(plan_name):
+        progress("finishing", 97)
+        try:
+            os.replace(add_watermark(out_path, os.path.join(tmpdir, "watermarked.mp4")), out_path)
+            report["watermark"] = {"plan": plan_name}
+        except Exception as exc:
+            logger.error(f"Watermark failed for free-plan render: {exc}")
+            raise
+
+    if thumb_path:
+        try:
+            os.replace(ti.embed_cover(out_path, thumb_path, os.path.join(tmpdir, "with_cover.mp4")), out_path)
+            report["thumbnail"]["cover_art"] = True
+        except Exception as exc:
+            logger.warning(f"Cover art skipped: {exc}")
+
     report.update({
         "render": render_report, "credits": credits,
         "music": plan.music.choice.model_dump(include={"status", "title", "artist", "license_name", "license_url",

@@ -86,10 +86,11 @@ def fit_mode(src_w: int, src_h: int, dst_w: int, dst_h: int, focus_x: float | No
     if not src_w or not src_h:
         return "cover"
     r = (src_w / src_h) / (dst_w / dst_h)
-    if 0.78 <= r <= 1.28:
+    # Default = the WHOLE picture, as large as fits (blurred fill around it).
+    # Only crop when the shapes are practically identical (a sliver, not content).
+    # Cropping on purpose is the editor's "Crop to fill" option (fill=True).
+    if 0.97 <= r <= 1.03:
         return "cover"
-    if focus_x is not None:
-        return "cover"  # a detected subject can be kept in frame by cropping
     return "blur_fill"
 
 
@@ -198,6 +199,7 @@ def clip_args(
     src_w: int, src_h: int, has_audio: bool, keep_audio: bool, motion: str, motion_scale: float,
     grade: str, grade_strength: float, focus_x: float | None,
     adjust: tuple[float, float, float] | None = None, fx: dict | None = None, framing: str = "auto",
+    audio_gain: float | None = None, fill: bool = False,
 ) -> list[str]:
     """
     fx (all optional): ramp (bool, eased fast->real-time ramp for speed > 1),
@@ -209,9 +211,9 @@ def clip_args(
     src_dur = max(0.05, end - start)
     out_dur = src_dur / max(speed, 0.05)
     fxx = 0.5 if focus_x is None else focus_x
-    mode = fit_mode(src_w, src_h, W, H, focus_x)
+    mode = "cover" if fill else fit_mode(src_w, src_h, W, H, focus_x)
     OW, OH = W, H
-    if framing == "letterbox_portrait" and src_w and src_h and src_w > src_h and H > W:
+    if framing == "letterbox_portrait" and not fill and src_w and src_h and src_w > src_h and H > W:
         # whole landscape picture centred on black: motion works on the picture, pad comes last
         H = int(round(W * src_h / src_w)) // 2 * 2
         mode = "cover"
@@ -256,6 +258,8 @@ def clip_args(
               "aformat=sample_fmts=fltp:channel_layouts=stereo"]
         if not keep_audio:
             af.append("volume=0")
+        elif audio_gain is not None and abs(audio_gain - 1.0) > 1e-3:
+            af.append(f"volume={_f(max(0.0, min(2.0, audio_gain)))}")
         graph += ";[0:a]" + ",".join(af) + "[a]"
         amap = "[a]"
     else:
