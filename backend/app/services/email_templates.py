@@ -191,3 +191,18 @@ def invitation(url: str, frontend_url: str, days: int = 7) -> EmailContent:
                      note=escape(lines[1]), reason=escape(reason), frontend_url=frontend_url),
         text=_text(heading, lines + ["Accept your invite:"], url, reason),
     )
+
+
+def render_finished(video_title: str, ok: bool, url: str, frontend_url: str, error: str | None = None) -> EmailContent:
+    heading = "Your video is ready" if ok else "Your render didn't finish"
+    reason = f"You're receiving this because you exported a video on {BRAND}."
+    lines = ([f"“{video_title}” has finished rendering and is ready to download."] if ok else
+             [f"“{video_title}” couldn't be rendered.", (error or "Open the render page to see what happened and retry.")[:300]])
+    return EmailContent(
+        subject=(f"Ready: {video_title}" if ok else f"Render failed: {video_title}")[:120],
+        html=_layout(title=heading, preheader=lines[0], heading=heading,
+                     paragraphs=[escape(x) for x in lines], cta_url=url,
+                     cta_label="Download video" if ok else "Open render page",
+                     note="", reason=escape(reason), frontend_url=frontend_url),
+        text=_text(heading, lines, url, reason),
+    )

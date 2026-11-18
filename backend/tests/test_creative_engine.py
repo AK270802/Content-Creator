@@ -380,7 +380,9 @@ def test_grade_and_clip_args_are_argv_lists():
                         grade_strength=0.6, focus_x=None)
     assert isinstance(args, list) and "-filter_complex" in args
     graph = args[args.index("-filter_complex") + 1]
-    assert "blur" in graph and "zoompan" in graph and "colorbalance" in graph
+    assert "zoompan" in graph and "colorbalance" in graph
+    # 16:9 into 9:16 fills the frame with a centre crop — never a blurred / padded background
+    assert "blur" not in graph and "pad=" not in graph and "crop=1080:1920" in graph
     assert "anullsrc" in " ".join(args)
     assert rg.atempo_chain(3.0) == ["atempo=2.0", "atempo=1.5"]
 

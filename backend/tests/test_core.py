@@ -97,12 +97,14 @@ def test_scene_service_returns_fallback_on_error():
 
 
 # ── Agent service tests ───────────────────────────────────────────────────────
-def test_agent_returns_template_when_no_vllm():
+def test_agent_changes_nothing_when_no_llm():
+    """Without an LLM the agent must not invent edits (it used to cut the first 5 s)."""
     from app.services.agent import run_agent
-    with patch("app.services.agent.settings") as mock_settings:
+    from app.services.llm_provider import Endpoint
+    no_llm = Endpoint(base_url="", api_key="", model="m", provider="openrouter")
+    with patch("app.services.agent.settings") as mock_settings, \
+            patch("app.services.llm_provider.planning_endpoint", return_value=no_llm):
         mock_settings.vllm_base_url = ""
-        mock_settings.vllm_model = "test"
-        mock_settings.llm_temperature = 0.2
         plan, llm_used = run_agent(
             video_id=str(uuid.uuid4()),
             instruction="Cut the intro to 30 seconds",
@@ -110,7 +112,8 @@ def test_agent_returns_template_when_no_vllm():
             scenes=[{"scene_number": 1, "start_time": 0.0, "end_time": 60.0}],
         )
     assert llm_used is False
-    assert plan is not None
+    assert plan.mode == "error"
+    assert plan.operations == []
 
 
 # ── Transcription service tests ───────────────────────────────────────────────

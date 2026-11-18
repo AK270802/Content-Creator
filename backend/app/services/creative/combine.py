@@ -13,6 +13,7 @@ import os
 import subprocess
 
 from app.config import settings
+from app.services.creative.framing import cover_filter
 from app.services.creative.media_probe import probe
 
 
@@ -22,8 +23,8 @@ def canvas_for(infos: list) -> tuple[int, int]:
 
 
 def conform_args(src: str, out: str, W: int, H: int, has_audio: bool, fps: int = 30) -> list[str]:
-    vf = (f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
-          f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,fps={fps},format=yuv420p,setsar=1")
+    # fill the canvas (centre crop) — no black pad
+    vf = f"{cover_filter(W, H)},fps={fps},format=yuv420p,setsar=1"
     args = [settings.ffmpeg_bin, "-y", "-v", "error", "-i", src]
     if not has_audio:
         args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]

@@ -63,8 +63,54 @@ def _run(args: list[str], what: str, timeout: int | None = None) -> None:
     t0 = time.time()
     res = subprocess.run(args, capture_output=True, text=True, timeout=timeout or settings.render_timeout_s)
     if res.returncode != 0:
-        raise RenderFailed(f"{what} failed: {res.stderr[-1500:]}")
+        err = (res.stderr or "").strip()
+        if res.returncode in (-9, 137) or not err:
+            # Killed by the OS (almost always out of memory). Not a bad plan, so raise a
+            # retryable error: the task retries once memory is free (e.g. another render ended).
+            raise RuntimeError(
+                f"{what} was stopped by the server (exit {res.returncode}) — most likely it ran out of memory. "
+                "It will retry automatically; exporting at 1080p uses far less memory than 4K.")
+        raise RenderFailed(f"{what} failed (exit {res.returncode}): {err[-1500:]}")
     logger.debug(f"{what} ok in {time.time() - t0:.1f}s")
+
+
+def _assemble_batched(paths: list[str], durs: list[float], trans: list[tuple[str, float]], out: str,
+                      fps: int, tmpdir: str, pixels: int, depth: int = 0) -> str:
+    """
+    Join clips with their transitions without opening every clip at once.
+
+    One ffmpeg graph over all clips keeps a decoder + frame buffers per input;
+    at 4K with ~14 clips that is 4-5 GB and the OS kills ffmpeg. Instead join
+    small groups (4 clips at >1080p, 8 otherwise), then join the groups —
+    the transition INTO each group's first clip is applied at that level, so
+    the result is the same edit. Peak memory now depends on the batch size.
+    """
+    batch = 4 if pixels > 1920 * 1080 else 8
+    n = len(paths)
+    if n <= batch:
+        _run(rg.assembly_args(paths, durs, trans, out, fps=fps), "assembly" if depth == 0 else f"assembly (level {depth})")
+        return out
+    parts, part_durs, part_trans = [], [], []
+    for gi, start in enumerate(range(0, n, batch)):
+        idx = list(range(start, min(start + batch, n)))
+        if len(idx) == 1:
+            p, d = paths[idx[0]], durs[idx[0]]
+        else:
+            p = os.path.join(tmpdir, f"assembly_{depth}_{gi}.mp4")
+            _run(rg.assembly_args([paths[i] for i in idx], [durs[i] for i in idx],
+                                  [("cut", 0.0)] + [trans[i] for i in idx[1:]], p, fps=fps),
+                 f"assembly part {gi + 1} (level {depth})")
+            try:
+                d = probe(p).duration or 0.0
+            except Exception:
+                d = 0.0
+            if d <= 0:
+                starts = rg.assembly_offsets([durs[i] for i in idx], [("cut", 0.0)] + [trans[i] for i in idx[1:]])
+                d = starts[-1] + durs[idx[-1]]
+        parts.append(p)
+        part_durs.append(d)
+        part_trans.append(("cut", 0.0) if gi == 0 else trans[idx[0]])
+    return _assemble_batched(parts, part_durs, part_trans, out, fps, tmpdir, pixels, depth + 1)
 
 
 def _fonts_dir() -> str | None:
@@ -195,7 +241,7 @@ def render_plan(inp: RenderInputs) -> dict:
                 fh.write("file '" + os.path.abspath(p).replace("\\", "/").replace("'", "'\\''") + "'\n")
         _run(rg.concat_copy_args(lst, assembled), "concat")
     else:
-        _run(rg.assembly_args(clip_paths, durations, transitions, assembled, fps=fps), "assembly")
+        _assemble_batched(clip_paths, durations, transitions, assembled, fps, inp.tmpdir, W * H)
     starts = rg.assembly_offsets(durations, transitions)
     for it, s, d in zip(items, starts, durations):
         it.timeline_start, it.timeline_end = round(s, 3), round(s + d, 3)

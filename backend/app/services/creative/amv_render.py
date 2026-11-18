@@ -1,7 +1,7 @@
 """
 ffmpeg argv builders for the creator beat-edit vocabulary (no shell, no I/O):
 
-  content_box      letterbox_portrait geometry: the 16:9 picture centred on black
+  content_box      the frame the picture fills (always the whole output frame)
   collage_args     vertical-strip collage: N strips, each a different source,
                    appearing one after another on sub-beats over a base shot
                    (time-gated overlays), RGB split pulse on each strip hit,
@@ -15,26 +15,24 @@ Every clip matches clip_args' output format so assembly can concat / xfade it.
 from __future__ import annotations
 
 from app.config import settings
+from app.services.creative.framing import cover_filter
 from app.services.creative.render_graph import _f, grade_filter
 
 
 def content_box(W: int, H: int, src_w: int, src_h: int, framing: str) -> tuple[int, int]:
-    if framing == "letterbox_portrait" and src_w and src_h and src_w > src_h and H > W:
-        ch = int(round(W * src_h / src_w)) // 2 * 2
-        return W, max(2, min(H, ch))
+    """The picture always fills the whole frame (no letterbox box on black)."""
     return W, H
 
 
 def _fit(label: str, out: str, cw: int, ch: int, fps: int, dur: float, grade: str, gs: float) -> str:
     g = grade_filter(grade, gs)
-    return (f"[{label}]setpts=PTS-STARTPTS,fps={fps},scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=bicubic,"
-            f"crop={cw}:{ch},tpad=stop_mode=clone:stop_duration={_f(dur)},trim=0:{_f(dur)},setpts=PTS-STARTPTS"
+    return (f"[{label}]setpts=PTS-STARTPTS,fps={fps},{cover_filter(cw, ch)},"
+            f"tpad=stop_mode=clone:stop_duration={_f(dur)},trim=0:{_f(dur)},setpts=PTS-STARTPTS"
             + (f",{g}" if g else "") + f"[{out}]")
 
 
 def _finish(last: str, W: int, H: int, cw: int, ch: int, fps: int) -> str:
-    pad = f",pad={W}:{H}:0:{(H - ch) // 2}:black" if (cw, ch) != (W, H) else ""
-    return f"[{last}]format=yuv420p{pad},fps={fps},setsar=1[v]"
+    return f"[{last}]format=yuv420p,fps={fps},setsar=1[v]"
 
 
 def _enc(args: list[str], graph: str, n_inputs: int, dur: float, out: str) -> list[str]:

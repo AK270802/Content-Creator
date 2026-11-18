@@ -18,6 +18,7 @@ import subprocess
 from loguru import logger
 
 from app.config import settings
+from app.services.creative.framing import cover_filter
 
 
 def _run(cmd: list[str], what: str) -> None:
@@ -44,11 +45,9 @@ def add_thumbnail_intro(video: str, thumb: str, out: str, seconds: float = 0.7) 
     info = _probe_stream(video)
     W, H, fps = info["w"], info["h"], info["fps"]
     graph = (
-        # the still: whole thumbnail, as large as fits, over a blurred copy of itself
-        f"[1:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=24:3,"
-        f"eq=brightness=-0.07[bg];"
-        f"[1:v]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps={fps},format=yuv420p,setsar=1,"
+        # the still fills the frame (centred crop) — no blurred or coloured fill
+        f"[1:v]{cover_filter(W, H)},"
+        f"fps={fps},format=yuv420p,setsar=1,"
         f"trim=duration={seconds:.3f},setpts=PTS-STARTPTS[iv];"
         f"anullsrc=r=48000:cl=stereo,atrim=duration={seconds:.3f},asetpts=PTS-STARTPTS[ia];"
         f"[0:v]fps={fps},format=yuv420p,setsar=1,setpts=PTS-STARTPTS[mv];"

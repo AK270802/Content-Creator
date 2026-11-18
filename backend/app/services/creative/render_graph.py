@@ -18,6 +18,7 @@ import math
 import os
 
 from app.config import settings
+from app.services.creative.framing import cover_filter
 
 # Grade profiles: eq (brightness, contrast, saturation, gamma), colorbalance
 # (shadows rgb / highlights rgb), vignette angle (0 = none). Values are the
@@ -82,16 +83,8 @@ def grade_filter(profile: str, strength: float) -> str:
 
 
 def fit_mode(src_w: int, src_h: int, dst_w: int, dst_h: int, focus_x: float | None) -> str:
-    """'cover' crops to fill; 'blur_fill' keeps the whole frame over a blurred copy."""
-    if not src_w or not src_h:
-        return "cover"
-    r = (src_w / src_h) / (dst_w / dst_h)
-    # Default = the WHOLE picture, as large as fits (blurred fill around it).
-    # Only crop when the shapes are practically identical (a sliver, not content).
-    # Cropping on purpose is the editor's "Crop to fill" option (fill=True).
-    if 0.97 <= r <= 1.03:
-        return "cover"
-    return "blur_fill"
+    """Always 'cover' (fill + centre crop). Kept for callers; there is no fill mode."""
+    return "cover"
 
 
 def atempo_chain(speed: float) -> list[str]:
@@ -210,23 +203,12 @@ def clip_args(
     fx = fx or {}
     src_dur = max(0.05, end - start)
     out_dur = src_dur / max(speed, 0.05)
-    fxx = 0.5 if focus_x is None else focus_x
-    mode = "cover" if fill else fit_mode(src_w, src_h, W, H, focus_x)
-    OW, OH = W, H
-    if framing == "letterbox_portrait" and not fill and src_w and src_h and src_w > src_h and H > W:
-        # whole landscape picture centred on black: motion works on the picture, pad comes last
-        H = int(round(W * src_h / src_w)) // 2 * 2
-        mode = "cover"
+    # Fill + centre crop (framing.cover_filter) — no blur, padding or fill colour;
+    # crop is centred and deterministic (no face/subject offset).
+    fxx = 0.5
     ramp = ramp_setpts(src_dur, speed) if fx.get("ramp") else None
     pre = f"[0:v]{ramp or f'setpts=(PTS-STARTPTS)/{_f(speed)}'},fps={fps}"
-    if mode == "cover":
-        fit = (f"{pre},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,"
-               f"crop={W}:{H}:'min(max(iw*{_f(fxx)}-{W}/2,0),iw-{W})':'(ih-{H})/2'[fit]")
-    else:
-        fit = (f"{pre},split=2[bgi][fgi];"
-               f"[bgi]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=24:3,eq=brightness=-0.07:saturation=0.9[bg];"
-               f"[fgi]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos[fg];"
-               f"[bg][fg]overlay=(W-w)/2:(H-h)/2[fit]")
+    fit = f"{pre},{cover_filter(W, H)}[fit]"
     chain = []
     n = max(1, int(round(out_dur * fps)))
     base_z = _base_zoom(motion, motion_scale, n)
@@ -247,9 +229,6 @@ def clip_args(
         chain.append(f"eq=brightness={_f(max(-1.0, min(1.0, b - 1.0)))}:contrast={_f(c)}:saturation={_f(s)}")
     if fx.get("flash"):
         chain.append(f"fade=t=in:st=0:d={_f(max(3.0 / fps, 0.1))}:color=white")
-    if (OW, OH) != (W, H):
-        chain.append(f"pad={OW}:{OH}:0:{(OH - H) // 2}:black")
-        W, H = OW, OH
     chain += [f"fps={fps}", "format=yuv420p", "setsar=1"]
     graph = fit + ";[fit]" + ",".join(chain) + "[v]"
     args = [settings.ffmpeg_bin, "-y", "-v", "error", "-ss", _f(start), "-t", _f(src_dur), "-i", src]

@@ -25,7 +25,8 @@ def plan_from_ranges(video, ranges: list[dict], burn_captions: bool) -> Creative
         ))
     portrait = bool(media.get("portrait"))
     aspect = "9:16" if portrait else "16:9"
-    w, h = ASPECT_SIZES[aspect]
+    from app.services.creative.framing import aspect_size
+    w, h = ASPECT_SIZES.get(aspect) or aspect_size(aspect) or ASPECT_SIZES["16:9"]
     total = sum(i.source_duration for i in items)
     music = MusicBrief()
     music.choice.status = "disabled"

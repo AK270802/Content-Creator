@@ -172,14 +172,24 @@ def _parse_options(raw: str | dict | None, template_id: str | None = None) -> di
     tid = opts.get("template_id")
     if tid and tid != AUTO_TEMPLATE_ID and tid not in TEMPLATES:
         raise HTTPException(status_code=422, detail=f"Unknown template: {tid}")
-    if opts.get("aspect_ratio") and opts["aspect_ratio"] not in ASPECT_SIZES:
-        raise HTTPException(status_code=422, detail=f"aspect_ratio must be one of {sorted(ASPECT_SIZES)}")
+    from app.services.creative.framing import is_valid_aspect
+    if opts.get("aspect_ratio") and opts["aspect_ratio"] not in ASPECT_SIZES and not is_valid_aspect(opts["aspect_ratio"]):
+        raise HTTPException(status_code=422, detail="aspect_ratio must be a ratio like 16:9, 21:9, 9:6 or a size like 1280x720")
     if opts.get("project_type") is not None:
         pt = opts["project_type"]
-        if pt not in PROJECT_TYPES:
-            raise HTTPException(status_code=422, detail=f"project_type must be one of {sorted(PROJECT_TYPES)}")
-        # The project type owns the frame; templates only supply the editing style.
-        opts["aspect_ratio"] = PROJECT_TYPES[pt]
+        if pt == "custom":
+            # any frame the user picks (21:9, 3:2, 1280x720…); the picture fills it (centre crop)
+            from app.services.creative.framing import is_valid_aspect
+            if not is_valid_aspect(opts.get("aspect_ratio")):
+                raise HTTPException(status_code=422, detail="A custom project needs aspect_ratio like 21:9, 3:2 or 1280x720")
+        elif pt not in PROJECT_TYPES:
+            raise HTTPException(status_code=422, detail=f"project_type must be one of {sorted(PROJECT_TYPES) + ['custom']}")
+        else:
+            # The project type owns the frame; templates only supply the editing style.
+            opts["aspect_ratio"] = PROJECT_TYPES[pt]
+            opts.setdefault("platform", {"short": "youtube_shorts", "long": "youtube", "long_to_short": "youtube_shorts"}[pt])
+            if pt == "long_to_short" and not opts.get("target_duration"):
+                opts["target_duration"] = 55.0  # a Short: the strongest moments, under 60s
     if opts.get("zoom_sfx") is not None:
         opts["zoom_sfx"] = bool(opts["zoom_sfx"])
     if opts.get("frame_fit") is not None and opts["frame_fit"] not in ("fit", "fill"):

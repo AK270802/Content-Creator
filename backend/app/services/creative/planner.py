@@ -151,7 +151,8 @@ def footage_target(t: Template, src: float, analysis: dict, explicit: float | No
 def resolve_output(t: Template, ctx: PlanContext) -> OutputSpec:
     o = ctx.options
     aspect = o.get("aspect_ratio") or t.default_aspect
-    w, h = ASPECT_SIZES.get(aspect, ASPECT_SIZES["16:9"])
+    from app.services.creative.framing import aspect_size
+    w, h = ASPECT_SIZES.get(aspect) or aspect_size(aspect) or ASPECT_SIZES["16:9"]
     platform = o.get("platform") or (t.platforms[0] if t.platforms else None)
     src = float((ctx.analysis.get("media") or {}).get("duration") or 0.0)
     explicit = float(o["target_duration"]) if o.get("target_duration") else None

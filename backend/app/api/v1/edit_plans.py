@@ -360,8 +360,11 @@ async def approve_edit_plan(
             aspect = opts.aspect_ratio or preset.aspect_ratio
         except KeyError:
             raise HTTPException(status_code=400, detail=f"Unknown export preset: {opts.preset_id}")
+        # Any preset may be chosen: the video fills that preset's frame with a centred crop.
     else:
-        aspect = opts.aspect_ratio
+        # "source" = export at the project's own frame (custom ratios like 21:9 have no platform preset)
+        frame = ((plan.creative or {}).get("output") or {}).get("aspect")
+        aspect = opts.aspect_ratio or frame
 
     if opts.brand_kit_id:
         from app.models.brand_kit import BrandKit
@@ -373,6 +376,19 @@ async def approve_edit_plan(
         )
         if not kit_result.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="Brand kit not found")
+
+    # One render per video at a time: a second export while one is queued/running is refused.
+    active = (await db.execute(
+        select(RenderJob).where(
+            RenderJob.video_id == plan.video_id,
+            RenderJob.status.in_([RenderStatus.PENDING, RenderStatus.PROCESSING]),
+        ).order_by(RenderJob.created_at.desc())
+    )).scalars().first()
+    if active:
+        raise HTTPException(status_code=409, detail={
+            "message": "A render for this video is already queued or running — wait for it or cancel it.",
+            "render_job_id": str(active.id),
+        })
 
     plan.status = EditPlanStatus.APPROVED
     await db.flush()
@@ -393,6 +409,13 @@ async def approve_edit_plan(
 
     # Commit before queueing so the worker can see the job row
     await db.commit()
+    from app.models.user import User
+    try:
+        u = await db.get(User, uuid.UUID(str(user_id)))
+    except (ValueError, TypeError):
+        u = None
+    logger.info(f"Export requested: job={job.id} plan={plan.id} video={plan.video_id} "
+                f"user={(u.email if u else '?')} ({user_id}) preset={opts.preset_id}")
     from app.tasks.render_pipeline import render_video
     render_video.delay(str(job.id))
 

@@ -364,9 +364,10 @@ def render_creative_job(session, job, plan_row, video, tmpdir: str,
 
     # export options (job) override the plan's output where given
     opts = job.options or {}
-    if job.aspect_ratio and job.aspect_ratio in ASPECT_SIZES:
+    from app.services.creative.framing import aspect_size
+    if job.aspect_ratio and (ASPECT_SIZES.get(job.aspect_ratio) or aspect_size(job.aspect_ratio)):
         plan.output.aspect = job.aspect_ratio
-        plan.output.width, plan.output.height = ASPECT_SIZES[job.aspect_ratio]
+        plan.output.width, plan.output.height = ASPECT_SIZES.get(job.aspect_ratio) or aspect_size(job.aspect_ratio)
     if job.preset_id and job.preset_id != "source":
         from app.services.export_presets import get_preset
         try:
