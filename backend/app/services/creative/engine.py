@@ -203,11 +203,13 @@ def render_plan(inp: RenderInputs) -> dict:
                 args = amv_render.collage_args(inp.source_path, p, sources=srcs, dur=it.out_duration, W=W, H=H, fps=fps,
                                                src_w=src_w, src_h=src_h, framing=framing, grade=plan.visual.grade,
                                                grade_strength=plan.visual.grade_strength, step=step,
+                                               fit_whole=plan.output.fit == "fit",
                                                order_seed=(sum(map(ord, it.id)) * 2654435761 + i) % 100003)
             else:
                 args = amv_render.burst_args(inp.source_path, p, sources=srcs, dur=it.out_duration, W=W, H=H, fps=fps,
                                              src_w=src_w, src_h=src_h, framing=framing, grade=plan.visual.grade,
-                                             grade_strength=plan.visual.grade_strength, seed=len(it.id) * 7919 + i)
+                                             grade_strength=plan.visual.grade_strength, seed=len(it.id) * 7919 + i,
+                                             fit_whole=plan.output.fit == "fit")
             _run(args, f"{'collage' if fxs[i].get('collage') else 'burst'} {it.id}")
             clip_paths.append(p)
             durations.append(it.out_duration)
@@ -220,7 +222,7 @@ def render_plan(inp: RenderInputs) -> dict:
             grade_strength=plan.visual.grade_strength, focus_x=focus,
             adjust=(it.brightness or 1.0, it.contrast or 1.0, it.saturation or 1.0)
             if any(v is not None for v in (it.brightness, it.contrast, it.saturation)) else None,
-            fx=fxs[i], framing=framing, audio_gain=it.audio_gain, fill=plan.output.fit == "fill",
+            fx=fxs[i], framing=framing, audio_gain=it.audio_gain, fit_whole=plan.output.fit == "fit",
         )
         _run(args, f"clip {it.id}")
         try:

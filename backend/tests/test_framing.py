@@ -153,3 +153,80 @@ def test_parse_aspect_basics():
     assert parse_aspect("16:9") == (16, 9)
     assert parse_aspect("9/6") == (9, 6)
     assert parse_aspect("1280x720") == (1280, 720)
+
+
+# ── export preset shape ≠ project shape: whole picture, black bars, never cut ──
+
+FIT_CASES = [
+    ((720, 1280), "16:9"),   # 9:16 project exported with YouTube 1080p (the reported case)
+    ((1280, 720), "9:16"),   # 16:9 project exported as a Short
+    ((720, 720), "16:9"),    # square into landscape
+    ((720, 1280), "1:1"),    # vertical into square
+]
+
+
+def test_contain_size_keeps_shape():
+    from app.services.creative.framing import contain_size
+    w, h = contain_size(720, 1280, 1920, 1080)
+    assert (w, h) == (608, 1080)        # full height, shape kept (720/1280 ≈ 608/1080)
+    assert w % 2 == 0 and h % 2 == 0
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("src,aspect", FIT_CASES, ids=[f"fit-{s[0]}x{s[1]}->{a}" for s, a in FIT_CASES])
+def test_fit_keeps_whole_picture_with_black_bars(tmp_path, src, aspect):
+    from app.services.creative.framing import contain_size
+    from app.services.creative.render_graph import clip_args
+
+    sw, sh = src
+    W, H = aspect_size(aspect)
+    source, out = str(tmp_path / "src.mp4"), str(tmp_path / "out.mp4")
+    _make_source(source, sw, sh)
+    args = clip_args(source, out, start=0, end=1, speed=1, W=W, H=H, fps=30, src_w=sw, src_h=sh,
+                     has_audio=True, keep_audio=True, motion="none", motion_scale=1, grade="none",
+                     grade_strength=0, focus_x=0.2, fit_whole=True)
+    subprocess.run(args, check=True, capture_output=True)
+    info = _probe(out)
+    assert (info["video"]["width"], info["video"]["height"]) == (W, H)
+
+    cw, ch = contain_size(sw, sh, W, H)
+    x0, y0 = (W - cw) // 2, (H - ch) // 2
+    tol = 12
+    # the picture's four corners show the SOURCE's four corners → nothing was cut
+    for ox, oy, ex_r, ex_g in [(x0 + 2, y0 + 2, 0, 0), (x0 + cw - 3, y0 + 2, 255, 0),
+                               (x0 + 2, y0 + ch - 3, 0, 255), (x0 + cw - 3, y0 + ch - 3, 255, 255)]:
+        r, g, b = _pixel(out, ox, oy)
+        assert abs(r - ex_r) <= tol and abs(g - ex_g) <= tol, f"corner ({ox},{oy}) = {(r, g, b)}, expected r{ex_r} g{ex_g}"
+        assert abs(b - 128) <= tol
+    # centre → source centre, same scale on both axes → no stretch
+    r, g, b = _pixel(out, W // 2, H // 2)
+    assert abs(r - 128) <= tol and abs(g - 128) <= tol
+    # bars: black, and equal on both sides
+    if cw < W:
+        for ox in (1, W - 2):
+            assert sum(_pixel(out, ox, H // 2)) <= 3 * 20, "side bar not black"
+        assert x0 == W - cw - x0
+    if ch < H:
+        for oy in (1, H - 2):
+            assert sum(_pixel(out, W // 2, oy)) <= 3 * 20, "top/bottom bar not black"
+        assert y0 == H - ch - y0
+
+
+@needs_ffmpeg
+def test_same_shape_still_fills(tmp_path):
+    """fit_whole only matters when shapes differ: 16:9 into 16:9 has no bars."""
+    from app.services.creative.render_graph import clip_args
+    source, out = str(tmp_path / "s.mp4"), str(tmp_path / "o.mp4")
+    _make_source(source, 1280, 720)
+    subprocess.run(clip_args(source, out, start=0, end=1, speed=1, W=1920, H=1080, fps=30, src_w=1280, src_h=720,
+                             has_audio=True, keep_audio=True, motion="none", motion_scale=1, grade="none",
+                             grade_strength=0, focus_x=None, fit_whole=True), check=True, capture_output=True)
+    r, g, b = _pixel(out, 1, 1)
+    assert abs(b - 128) <= 12  # picture, not a bar
+
+
+def test_orchestrator_shape_rule():
+    from app.services.creative.orchestrator import _shape
+    assert _shape("9:16") != _shape("16:9")       # → fit (bars)
+    assert _shape("9:16") == _shape("1080x1920")  # same shape → fill
+    assert _shape("3:2") == _shape("9:6")

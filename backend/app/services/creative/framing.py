@@ -4,9 +4,14 @@ Output framing — one rule for every render path and the editor preview.
     Fill + centre crop: scale the picture proportionally until it covers the
     whole output frame, then crop the overflow equally from both sides.
 
-Never stretches, pads, letterboxes, blurs or adds a background colour. The
-editor preview (PreviewCanvas.drawFootage) implements the same maths, so what
-is edited is what is exported.
+Never stretches, blurs or adds a background. The editor preview
+(PreviewCanvas.drawFootage) implements the same maths, so what is edited is
+what is exported.
+
+Exception — exporting to a preset whose SHAPE differs from the project (e.g. a
+9:16 project with the YouTube 16:9 preset): then the whole picture is kept
+("fit"): scaled to the largest size that fits, centred, black bars around it.
+Nothing is cut and nothing is stretched (contain_size / contain_filter).
 
 Aspect ratios are generic: "16:9", "9:16", "21:9", "9:6", "1:1"… or an exact
 pixel size "1280x720". Nothing here is special-cased per ratio.
@@ -83,3 +88,16 @@ def cover_geometry(src_w: float, src_h: float, W: int, H: int) -> dict:
 
 def size_ok(w: int, h: int) -> bool:
     return w % 2 == 0 and h % 2 == 0 and w > 0 and h > 0 and math.isfinite(w / h)
+
+
+def contain_size(src_w: float, src_h: float, W: int, H: int) -> tuple[int, int]:
+    """Largest even size with the source's shape that fits inside W×H (whole picture visible)."""
+    s = min(W / src_w, H / src_h)
+    return min(_even(src_w * s), _even(W)), min(_even(src_h * s), _even(H))
+
+
+def contain_filter(W: int, H: int) -> str:
+    """ffmpeg filter: whole picture, centred in W×H, black bars around it (no crop, no stretch)."""
+    W, H = _even(W), _even(H)
+    return (f"scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1,"
+            f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black")

@@ -15,12 +15,14 @@ Every clip matches clip_args' output format so assembly can concat / xfade it.
 from __future__ import annotations
 
 from app.config import settings
-from app.services.creative.framing import cover_filter
+from app.services.creative.framing import contain_size, cover_filter
 from app.services.creative.render_graph import _f, grade_filter
 
 
-def content_box(W: int, H: int, src_w: int, src_h: int, framing: str) -> tuple[int, int]:
-    """The picture always fills the whole frame (no letterbox box on black)."""
+def content_box(W: int, H: int, src_w: int, src_h: int, framing: str, fit_whole: bool = False) -> tuple[int, int]:
+    """Fills the whole frame; with fit_whole (export shape ≠ project shape) the whole picture, centred."""
+    if fit_whole and src_w and src_h:
+        return contain_size(src_w, src_h, W, H)
     return W, H
 
 
@@ -32,7 +34,8 @@ def _fit(label: str, out: str, cw: int, ch: int, fps: int, dur: float, grade: st
 
 
 def _finish(last: str, W: int, H: int, cw: int, ch: int, fps: int) -> str:
-    return f"[{last}]format=yuv420p,fps={fps},setsar=1[v]"
+    pad = f",pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black" if (cw, ch) != (W, H) else ""
+    return f"[{last}]format=yuv420p{pad},fps={fps},setsar=1[v]"
 
 
 def _enc(args: list[str], graph: str, n_inputs: int, dur: float, out: str) -> list[str]:
@@ -53,9 +56,9 @@ def strip_schedule(n: int, dur: float, step: float | None) -> list[float]:
 
 def collage_args(src: str, out: str, *, sources: list[tuple[float, float]], dur: float, W: int, H: int, fps: int,
                  src_w: int, src_h: int, framing: str, grade: str, grade_strength: float,
-                 step: float | None = None, order_seed: int = 0, flash: bool = True) -> list[str]:
+                 step: float | None = None, order_seed: int = 0, flash: bool = True, fit_whole: bool = False) -> list[str]:
     n = len(sources)
-    cw, ch = content_box(W, H, src_w, src_h, framing)
+    cw, ch = content_box(W, H, src_w, src_h, framing, fit_whole)
     sw = cw // n // 2 * 2
     args = [settings.ffmpeg_bin, "-y", "-v", "error"]
     for s, d in sources:
@@ -102,8 +105,8 @@ def burst_pattern(dur: float, fps: int, seed: int = 0) -> list[tuple[str, int]]:
 
 
 def burst_args(src: str, out: str, *, sources: list[tuple[float, float]], dur: float, W: int, H: int, fps: int,
-               src_w: int, src_h: int, framing: str, grade: str, grade_strength: float, seed: int = 0) -> list[str]:
-    cw, ch = content_box(W, H, src_w, src_h, framing)
+               src_w: int, src_h: int, framing: str, grade: str, grade_strength: float, seed: int = 0, fit_whole: bool = False) -> list[str]:
+    cw, ch = content_box(W, H, src_w, src_h, framing, fit_whole)
     pattern = burst_pattern(dur, fps, seed)
     # Every source is one continuous layer; each micro-shot is a time window in
     # which that layer is shown (time-gated overlays, like the collage), flash

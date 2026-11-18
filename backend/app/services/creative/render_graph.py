@@ -18,7 +18,7 @@ import math
 import os
 
 from app.config import settings
-from app.services.creative.framing import cover_filter
+from app.services.creative.framing import contain_size, cover_filter
 
 # Grade profiles: eq (brightness, contrast, saturation, gamma), colorbalance
 # (shadows rgb / highlights rgb), vignette angle (0 = none). Values are the
@@ -192,7 +192,7 @@ def clip_args(
     src_w: int, src_h: int, has_audio: bool, keep_audio: bool, motion: str, motion_scale: float,
     grade: str, grade_strength: float, focus_x: float | None,
     adjust: tuple[float, float, float] | None = None, fx: dict | None = None, framing: str = "auto",
-    audio_gain: float | None = None, fill: bool = False,
+    audio_gain: float | None = None, fill: bool = False, fit_whole: bool = False,
 ) -> list[str]:
     """
     fx (all optional): ramp (bool, eased fast->real-time ramp for speed > 1),
@@ -206,6 +206,11 @@ def clip_args(
     # Fill + centre crop (framing.cover_filter) — no blur, padding or fill colour;
     # crop is centred and deterministic (no face/subject offset).
     fxx = 0.5
+    # fit_whole (export preset shape ≠ project shape): keep the WHOLE picture — render it at
+    # the largest size that fits, motion/effects apply to the picture, black bars come last.
+    OW, OH = W, H
+    if fit_whole and src_w and src_h:
+        W, H = contain_size(src_w, src_h, OW, OH)
     ramp = ramp_setpts(src_dur, speed) if fx.get("ramp") else None
     pre = f"[0:v]{ramp or f'setpts=(PTS-STARTPTS)/{_f(speed)}'},fps={fps}"
     fit = f"{pre},{cover_filter(W, H)}[fit]"
@@ -229,6 +234,9 @@ def clip_args(
         chain.append(f"eq=brightness={_f(max(-1.0, min(1.0, b - 1.0)))}:contrast={_f(c)}:saturation={_f(s)}")
     if fx.get("flash"):
         chain.append(f"fade=t=in:st=0:d={_f(max(3.0 / fps, 0.1))}:color=white")
+    if (W, H) != (OW, OH):
+        chain.append(f"pad={OW}:{OH}:(ow-iw)/2:(oh-ih)/2:color=black")
+        W, H = OW, OH
     chain += [f"fps={fps}", "format=yuv420p", "setsar=1"]
     graph = fit + ";[fit]" + ",".join(chain) + "[v]"
     args = [settings.ffmpeg_bin, "-y", "-v", "error", "-ss", _f(start), "-t", _f(src_dur), "-i", src]

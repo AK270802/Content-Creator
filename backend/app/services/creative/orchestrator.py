@@ -344,6 +344,12 @@ def apply_beat_sync(plan: CreativePlan, grid, analysis: dict, transcript: list[d
     return offset, why, stats
 
 
+def _shape(aspect: str | None) -> float | None:
+    from app.services.creative.framing import parse_aspect
+    p = parse_aspect(aspect)
+    return round(p[0] / p[1], 3) if p else None
+
+
 def render_creative_job(session, job, plan_row, video, tmpdir: str,
                         progress: Callable[[str, int], None], cancelled: Callable[[], bool]) -> tuple[str, dict]:
     from app.models.edit_plan import EditPlanSegment
@@ -364,6 +370,7 @@ def render_creative_job(session, job, plan_row, video, tmpdir: str,
 
     # export options (job) override the plan's output where given
     opts = job.options or {}
+    project_aspect = plan.output.aspect
     from app.services.creative.framing import aspect_size
     if job.aspect_ratio and (ASPECT_SIZES.get(job.aspect_ratio) or aspect_size(job.aspect_ratio)):
         plan.output.aspect = job.aspect_ratio
@@ -378,6 +385,9 @@ def render_creative_job(session, job, plan_row, video, tmpdir: str,
                 plan.output.max_duration = min(plan.output.max_duration, pr.max_duration_s)
         except KeyError:
             pass
+    # Preset shape ≠ project shape (e.g. 9:16 project → YouTube 16:9): keep the whole picture,
+    # centred with black bars — never crop it. Same shape: fill the frame as usual.
+    plan.output.fit = "fit" if _shape(plan.output.aspect) != _shape(project_aspect) else None
     if job.burn_captions is False:
         plan.typography.burn_captions = False
     plan, report = validate_and_repair(plan, analysis, t, transcript)
@@ -386,10 +396,6 @@ def render_creative_job(session, job, plan_row, video, tmpdir: str,
     src = os.path.join(tmpdir, "source" + os.path.splitext(video.filename or ".mp4")[1])
     storage_service.download_to_file(video.s3_key, src)
     media = probe(src)
-
-    # Fit / Fill chosen in the editor preview
-    if options_for(video).get("frame_fit") in ("fit", "fill"):
-        plan.output.fit = options_for(video)["frame_fit"]
 
     # Baked-in black bars: render from a cropped copy so the picture fills the frame.
     if options_for(video).get("crop_bars", True) is not False and media.has_video:
@@ -461,7 +467,8 @@ def render_creative_job(session, job, plan_row, video, tmpdir: str,
         report["thumbnail"] = {"id": str(picked.id)}
         if opts.get("thumbnail_intro", True) is not False:
             try:
-                os.replace(ti.add_thumbnail_intro(out_path, thumb_path, os.path.join(tmpdir, "with_intro.mp4")), out_path)
+                os.replace(ti.add_thumbnail_intro(out_path, thumb_path, os.path.join(tmpdir, "with_intro.mp4"),
+                                                  fit_whole=plan.output.fit == "fit"), out_path)
                 report["thumbnail"]["intro_seconds"] = 0.7
             except Exception as exc:
                 logger.warning(f"Thumbnail intro skipped: {exc}")

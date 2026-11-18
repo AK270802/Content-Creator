@@ -18,7 +18,7 @@ import subprocess
 from loguru import logger
 
 from app.config import settings
-from app.services.creative.framing import cover_filter
+from app.services.creative.framing import contain_filter, cover_filter
 
 
 def _run(cmd: list[str], what: str) -> None:
@@ -40,13 +40,13 @@ def _probe_stream(path: str) -> dict:
     return {"w": int(s.get("width") or 1080), "h": int(s.get("height") or 1920), "fps": max(1, min(60, fps))}
 
 
-def add_thumbnail_intro(video: str, thumb: str, out: str, seconds: float = 0.7) -> str:
+def add_thumbnail_intro(video: str, thumb: str, out: str, seconds: float = 0.7, fit_whole: bool = False) -> str:
     """Prepend `thumb` as a still intro of `seconds` (re-encodes once)."""
     info = _probe_stream(video)
     W, H, fps = info["w"], info["h"], info["fps"]
     graph = (
         # the still fills the frame (centred crop) — no blurred or coloured fill
-        f"[1:v]{cover_filter(W, H)},"
+        f"[1:v]{contain_filter(W, H) if fit_whole else cover_filter(W, H)},"
         f"fps={fps},format=yuv420p,setsar=1,"
         f"trim=duration={seconds:.3f},setpts=PTS-STARTPTS[iv];"
         f"anullsrc=r=48000:cl=stereo,atrim=duration={seconds:.3f},asetpts=PTS-STARTPTS[ia];"
