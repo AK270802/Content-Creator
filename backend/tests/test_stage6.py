@@ -1,5 +1,6 @@
 """Stage 6 unit tests: reframe keyframes, translation stubs, models."""
 
+from unittest.mock import MagicMock
 from app.services.reframe import target_crop_size, ASPECT_MAP, _smooth, _piecewise_expr, CropKeyframe
 from app.services.translation import translate_segments
 
@@ -25,14 +26,26 @@ def test_piecewise_two_keyframes_contains_if():
 def test_translate_stub_without_llm(monkeypatch):
     segs = [{"start": 0, "end": 1, "text": "Hello world"}]
 
-    def fake_base():
-        return "", "model"
-
-    monkeypatch.setattr("app.services.translation._llm_base", fake_base)
+    monkeypatch.setattr("app.services.translation._llm_endpoint", lambda: None)
     out, used = translate_segments(segs, "hi")
     assert used is False
     assert out[0].translated_text.startswith("[hi]")
     assert out[0].status == "stub"
+
+
+def test_translate_keeps_model_output(monkeypatch):
+    ep = MagicMock(model="test-model")
+    reply = MagicMock()
+    reply.choices[0].message.content = '[{"i": 0, "text": "namaste"}]'
+    client = MagicMock()
+    client.chat.completions.create.return_value = reply
+    monkeypatch.setattr("app.services.translation._llm_endpoint", lambda: ep)
+    monkeypatch.setattr("app.services.llm_provider.make_client", lambda _: client)
+
+    out, used = translate_segments([{"start": 0, "end": 1, "text": "Hello"}], "hi")
+
+    assert used is True
+    assert out[0].translated_text == "namaste"
 
 
 def test_9x16_crop_geometry():

@@ -88,7 +88,7 @@ def translate_segments(
                 start=s["start"], end=s["end"], source_text=s["text"],
                 translated_text=f"[{target_language}] {s['text']}", status="stub",
             ))
-        logger.info(f"Translated {len(by_i)}/{len(batch)} segments via {model}")
+        logger.info(f"Translated {len(by_i)}/{len(batch)} segments via {ep.model}")
         return out, True
     except Exception as exc:
         logger.warning(f"Translation LLM failed, using stubs: {exc}")

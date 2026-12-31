@@ -63,7 +63,8 @@ def test_vision_service_strips_markdown_fences():
 def test_vision_service_fallback_on_llm_error():
     from app.services.vision import VisionService
     svc = VisionService()
-    with patch("app.services.vision.settings") as ms:
+    with patch("app.services.llm_provider.vision_endpoint") as endpoint, patch("app.services.vision.settings") as ms:
+        endpoint.return_value.configured = True
         ms.vision_model_base_url = "http://fake-ollama:11434"
         ms.vision_model_name = "llava:7b"
         ms.vision_frame_count = 1
@@ -99,7 +100,8 @@ def test_vision_service_parses_llm_response():
         "visual_tags": ["person speaking", "product demo", "text on screen"],
         "quality_flags": {"blurry": False, "poorly_framed": False, "static": False, "silent": False},
     }
-    with patch("app.services.vision.settings") as ms:
+    with patch("app.services.llm_provider.vision_endpoint") as endpoint, patch("app.services.vision.settings") as ms:
+        endpoint.return_value.configured = True
         ms.vision_model_base_url = "http://fake-ollama:11434"
         ms.vision_model_name = "qwen3-vl:8b"
         ms.vision_frame_count = 2

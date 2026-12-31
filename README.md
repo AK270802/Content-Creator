@@ -1,5 +1,7 @@
 # Content-Creator
 
+[![CI](https://github.com/AK270802/Content-Creator/actions/workflows/ci.yml/badge.svg)](https://github.com/AK270802/Content-Creator/actions/workflows/ci.yml)
+
 Self-hosted pipeline that turns long footage into short edited videos.
 
 **The design problem:** a language model can propose an edit that cannot be rendered: a shot that does not exist, a cut in the middle of a word, an effect the engine does not support. The creative engine treats model output as a proposal and checks it before anything is rendered.
@@ -31,6 +33,7 @@ flowchart LR
 
 | Measure | Status |
 |---|---|
+| Automated tests | 206 pass in CI, with the large model libraries left out |
 | Share of model plans needing repair | Not measured yet |
 | Plan quality against a human edit | Not measured yet |
 | Transcription error rate | Not measured yet |

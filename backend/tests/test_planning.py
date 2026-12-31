@@ -72,7 +72,8 @@ def test_planning_service_retry_on_validation_failure():
     svc = PlanningService()
     scenes = [_mock_scene()]
     segs = [_mock_segment()]
-    with patch("app.services.planning.settings") as ms:
+    with patch("app.services.planning.planning_endpoint") as endpoint, patch("app.services.planning.settings") as ms:
+        endpoint.return_value.configured = True
         ms.planning_model_base_url = "http://fake:11434"
         ms.planning_model_name = "mistral"
         ms.planning_temperature = 0.1
@@ -98,7 +99,8 @@ def test_planning_service_retry_succeeds_on_second_attempt():
     valid_response = {"segments": [
         {"scene_id": str(scene_id), "action": "keep", "reason": "good", "caption": "Hi", "order": 0}
     ]}
-    with patch("app.services.planning.settings") as ms:
+    with patch("app.services.planning.planning_endpoint") as endpoint, patch("app.services.planning.settings") as ms:
+        endpoint.return_value.configured = True
         ms.planning_model_base_url = "http://fake:11434"
         ms.planning_model_name = "mistral"
         ms.planning_temperature = 0.1

@@ -391,7 +391,9 @@ def test_assembly_offsets_and_duck_expr():
     starts = rg.assembly_offsets([4, 4, 2], [("cut", 0), ("fade", 1.0), ("cut", 0)])
     assert starts == [0.0, 3.0, 7.0]
     assert "pow(10" in rg.duck_volume_expr([[1, 2]], -22, -10)
-    assert rg.filter_path("C:\\a b\\x.ass").startswith("'C\\:")
+    quoted = rg.filter_path("C:\\a b\\x.ass")
+    # abspath() prefixes the working directory on POSIX, so check the escaping only
+    assert quoted.startswith("'") and quoted.endswith("C\\:/a b/x.ass'")
 
 
 def test_ass_captions_contain_words_and_emphasis():

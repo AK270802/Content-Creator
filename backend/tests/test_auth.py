@@ -87,12 +87,8 @@ def test_get_current_user_returns_401_with_bad_jwt():
     from fastapi.security import HTTPAuthorizationCredentials
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="not.a.valid.jwt")
 
-    async def _run():
-        with patch("app.dependencies._fetch_jwks", return_value={"keys": [{"kty": "RSA"}]}):
-            return await get_current_user(credentials=creds)
-
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(_run())
+        asyncio.run(get_current_user(credentials=creds, db=AsyncMock()))
     assert exc.value.status_code == 401
 
 
@@ -102,10 +98,10 @@ def test_get_current_user_id_extracts_sub():
     assert get_current_user_id({"sub": "user-abc", "preferred_username": "alice"}) == "user-abc"
 
 
-def test_get_current_user_id_falls_back_to_preferred_username():
+def test_get_current_user_id_ignores_non_sub_claims():
     _inject_mocks()
     from app.dependencies import get_current_user_id
-    assert get_current_user_id({"preferred_username": "bob"}) == "bob"
+    assert get_current_user_id({"preferred_username": "bob"}) == "unknown"
 
 
 # ---- owner-scoping / cross-user 404 tests -------------------------------------
